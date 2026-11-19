@@ -3,6 +3,8 @@
 public interface IPostProcessor
 {
     CommandFormatter Commands => CommandFormatter.Empty;
+    bool SupportsToolNumbers => false;
+    bool SupportsFrameNumbers => false;
 
     void Validate(Program program, IReadOnlyList<ProgramTarget> targets) =>
         PostProcessorUtil.RejectProcessMotions(program, targets);

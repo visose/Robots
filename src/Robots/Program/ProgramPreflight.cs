@@ -19,6 +19,9 @@ class ProgramPreflight(Program program)
         var attributes = CollectAttributes(targets);
         NameAttributes(attributes, targets);
 
+        if (_program.Errors.Count > 0)
+            return;
+
         foreach (var target in targets)
             ValidateFrame(target);
 
@@ -160,6 +163,15 @@ class ProgramPreflight(Program program)
 
     void NameAttributes(HashSet<TargetProperty> attributes, IReadOnlyList<ProgramTarget> targets)
     {
+        foreach (var attribute in attributes.Where(IsControllerReference))
+        {
+            if (!attribute.HasName && !UsesControllerNumber(attribute))
+                _program.AddError($"Controller-owned {attribute.GetType().Name.ToLowerInvariant()} requires an explicit name.");
+        }
+
+        if (_program.Errors.Count > 0)
+            return;
+
         var comparer = _robotSystem.Manufacturer is Manufacturers.ABB or Manufacturers.KUKA
             ? StringComparer.OrdinalIgnoreCase
             : StringComparer.Ordinal;
@@ -183,6 +195,10 @@ class ProgramPreflight(Program program)
 
                 foreach (var attribute in group)
                 {
+                    // External identifiers must continue to refer to the existing controller data.
+                    if (hasName && IsControllerReference(attribute))
+                        continue;
+
                     string name;
 
                     do
@@ -199,6 +215,15 @@ class ProgramPreflight(Program program)
 
         ApplyNames(attributes, targets, renames);
     }
+
+    static bool IsControllerReference(TargetProperty attribute) => attribute is Tool { UseController: true } or Frame { UseController: true };
+
+    bool UsesControllerNumber(TargetProperty attribute) => attribute switch
+    {
+        Tool { Number: not null } => _robotSystem.PostProcessor.SupportsToolNumbers,
+        Frame { Number: not null } => _robotSystem.PostProcessor.SupportsFrameNumbers,
+        _ => false
+    };
 
     void ValidateFrame(ProgramTarget programTarget)
     {

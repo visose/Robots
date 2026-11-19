@@ -192,6 +192,69 @@ public class ProgramTests
         });
     }
 
+    [TestCase(Manufacturers.ABB, null)]
+    [TestCase(Manufacturers.ABB, 3)]
+    [TestCase(Manufacturers.KUKA, null)]
+    [TestCase(Manufacturers.UR, null)]
+    public void UnnamedControllerReferencesFailBeforeCodeGeneration(Manufacturers manufacturer, int? number)
+    {
+        Tool tool = new(Plane.WorldXY, null!, useController: true, number: number);
+        Frame frame = new(Plane.WorldXY, useController: true, number: number);
+        Program program = new("References", TestRobots.PostProcessorRobot(manufacturer, 6),
+            [TestRobots.Toolpath(new JointTarget(new double[6], tool: tool, frame: frame))]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(program.Code, Is.Null);
+            Assert.That(program.Errors, Has.Some.Contains("Controller-owned tool requires an explicit name"));
+            Assert.That(program.Errors, Has.Some.Contains("Controller-owned frame requires an explicit name"));
+            Assert.That(tool.HasName, Is.False);
+            Assert.That(frame.HasName, Is.False);
+        });
+    }
+
+    [TestCase(Manufacturers.ABB)]
+    [TestCase(Manufacturers.KUKA)]
+    [TestCase(Manufacturers.UR)]
+    public void ControllerIdentifiersArePreservedWhenAttributesShareNames(Manufacturers manufacturer)
+    {
+        Tool first = new(Plane.WorldXY, "cell_tool", useController: true);
+        Tool second = new(Plane.WorldXY, "cell_tool", useController: true);
+        Frame frame = new(Plane.WorldXY, name: "cell_frame", useController: true);
+        Target[] targets =
+        [
+            new JointTarget(new double[6], tool: first, frame: frame, speed: new(100, name: "cell_tool")),
+            new JointTarget(new double[6], tool: second, frame: frame, speed: new(200, name: "cell_frame"))
+        ];
+        Program program = new("References", TestRobots.PostProcessorRobot(manufacturer, 6), [new SimpleToolpath(targets)]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(program.Errors, Is.Empty);
+            Assert.That(program.Targets.Select(t => t.ProgramTargets[0].Target.Tool.Name), Is.All.EqualTo("cell_tool"));
+            Assert.That(program.Targets.Select(t => t.ProgramTargets[0].Target.Frame.Name), Is.All.EqualTo("cell_frame"));
+            Assert.That(program.Attributes.OfType<Speed>().Select(s => s.Name), Has.None.EqualTo("cell_tool").And.None.EqualTo("cell_frame"));
+            Assert.That(TestRobots.FlattenCode(program), Does.Contain("cell_tool"));
+        });
+    }
+
+    [TestCase(Manufacturers.Fanuc)]
+    [TestCase(Manufacturers.KUKA)]
+    public void NumberedControllerReferencesDoNotRequireNames(Manufacturers manufacturer)
+    {
+        Tool tool = new(Plane.WorldXY, null!, number: 7);
+        Frame frame = new(Plane.WorldXY, number: 3);
+        Program program = new("References", TestRobots.PostProcessorRobot(manufacturer, 6),
+            [TestRobots.Toolpath(new JointTarget(new double[6], tool: tool, frame: frame))]);
+        string code = TestRobots.FlattenCode(program);
+
+        Assert.That(program.Errors, Is.Empty);
+        Assert.That(code, Does.Contain(manufacturer == Manufacturers.Fanuc ? "UTOOL_NUM=7" : "TOOL_DATA[7]"));
+        Assert.That(code, Does.Contain(manufacturer == Manufacturers.Fanuc ? "UFRAME_NUM=3" : "BASE_DATA[3]"));
+        Assert.That(tool.HasName, Is.False);
+        Assert.That(frame.HasName, Is.False);
+    }
+
     [TestCaseSource(nameof(FlyByCommands))]
     public void CommandWithFlyByZoneKeepsFlyByZone(Command command)
     {

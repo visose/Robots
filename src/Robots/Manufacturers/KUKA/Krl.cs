@@ -8,6 +8,8 @@ namespace Robots;
 class KRLPostProcessor : IPostProcessor
 {
     public CommandFormatter Commands => KrlCommandFormatter.Instance;
+    public bool SupportsToolNumbers => true;
+    public bool SupportsFrameNumbers => true;
 
     public void Save(IProgram program, string folder) => KrlProgramFile.Save(program, folder);
 

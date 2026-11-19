@@ -182,6 +182,21 @@ public class PostProcessorTests
     }
 
     [Test]
+    public void PostProcessorCanAllowNumberedTools()
+    {
+        var robot = TestRobots.PostProcessorRobot(
+            Manufacturers.ABB,
+            6,
+            postProcessorOverride: new SavingPostProcessor { SupportsToolNumbers = true });
+
+        Tool tool = new(Plane.WorldXY, null!, number: 7);
+        Program program = new("P", robot, [TestRobots.Toolpath(new JointTarget(new double[6], tool: tool))]);
+
+        Assert.That(program.Errors, Is.Empty);
+        Assert.That(program.Code, Is.Not.Null);
+    }
+
+    [Test]
     public void KrcNameWarningBelongsToKrlPostProcessor()
     {
         const string name = "ABCDEFGHIJKLMNOPQ";
@@ -946,6 +961,7 @@ public class PostProcessorTests
 
     class SavingPostProcessor : IPostProcessor
     {
+        public bool SupportsToolNumbers { get; init; }
         public IProgram? Program { get; private set; }
         public string? Folder { get; private set; }
 

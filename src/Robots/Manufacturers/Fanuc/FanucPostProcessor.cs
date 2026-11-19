@@ -5,6 +5,8 @@ namespace Robots;
 class FanucPostProcessor : IPostProcessor
 {
     public CommandFormatter Commands => FanucCommandFormatter.Instance;
+    public bool SupportsToolNumbers => true;
+    public bool SupportsFrameNumbers => true;
 
     public void Save(IProgram program, string folder) => FanucProgramFile.Save(program, folder);
 

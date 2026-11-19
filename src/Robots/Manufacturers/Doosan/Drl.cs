@@ -6,6 +6,7 @@ namespace Robots;
 class DrlPostProcessor : IPostProcessor
 {
     public CommandFormatter Commands => DrlCommandFormatter.Instance;
+    public bool SupportsFrameNumbers => true;
 
     public void Save(IProgram program, string folder) => DrlProgramFile.Save(program, folder);
 

@@ -1,4 +1,8 @@
-﻿- version: 2.4.5
+﻿- version: 2.4.6
+  changes:
+  - Fixed name collisions that broke references to tools and frames stored on the robot controller.
+
+- version: 2.4.5
   changes:
   - Fixed Grasshopper components silently truncating outputs after a null input item; null positions are preserved and a warning is shown.
   - Cleared partial component outputs when a fatal error aborts the solution.
