@@ -20,8 +20,7 @@
     </IO>
   </RobotCell>
 
-  <!-- Extrusion-Factor: virtual external axis (KUKA E1) that drives the clay extruder. Its value is cumulative along the print
-       path (up to about 75,000 in our programs), so the range is wide; Robots needs a finite range for prismatic joints. -->
+  <!-- Both KR210 entries use d1 = 675 mm from RWTH's KUKA machine data ($TIRORO.Z). The base is the mounting face, without the pedestal. -->
  <RobotCell name="RWTH-KR210-R3100-ultra-extrusion" manufacturer="KUKA">
     <Mechanisms group="0">
       <RobotArm model="KR210-R3100-ultra" manufacturer="KUKA" payload="210">
@@ -35,6 +34,7 @@
           <Revolute number="6" a="0" d="240" minrange="-350" maxrange="350" maxspeed="206" />
         </Joints>
       </RobotArm>
+      <!-- Virtual KUKA E1 accumulates clay extrusion, so it needs a wide finite range. -->
 	  <Custom model="Extrusion-Factor" manufacturer="KUKA" payload="500">
         <Base x="0" y="0" z="0" q1="1" q2="0" q3="0" q4="0"/>
         <Joints>
@@ -106,9 +106,7 @@
     </IO>
   </RobotCell>
 
-  <!-- ABB PoWa 16 (CRB 1920-16/1.96), OmniCore E10/C30. DH and meshes from the WASP library; ranges/speeds per ABB PoWa CRB 1920 datasheet (27.05.2026).
-       Wrist reach a1+a2+d4 = 1956 mm, flange reach 2100 mm. Axis 5 = datasheet default +/-180 (can be raised to +/-270 in the controller).
-       IO names are placeholders. -->
+  <!-- DH and meshes from WASP. Limits and speeds from ABB 3HAC097952-001, using the default axis 5 range. -->
   <RobotSystem name="RWTH-ABB-PoWa16" manufacturer="ABB" controller="omnicore">
     <Mechanisms>
       <RobotArm model="CRB1920-16/1.96" manufacturer="ABB" payload="16">
@@ -123,15 +121,9 @@
         </Joints>
       </RobotArm>
     </Mechanisms>
-    <IO>
-      <DO names="IIO_do1,IIO_do2,IIO_do3,IIO_do4,IIO_do5,IIO_do6,IIO_do7,IIO_do8"/>
-      <DI names="IIO_di1,IIO_di2,IIO_di3,IIO_di4,IIO_di5,IIO_di6,IIO_di7,IIO_di8,IIO_di9,IIO_di10,IIO_di11,IIO_di12,IIO_di13,IIO_di14,IIO_di15,IIO_di16"/>
-    </IO>
   </RobotSystem>
 
-  <!-- ABB GoFa 10 (CRB 15000-10/1.52), OmniCore. DH from ABB product specification 3HAC077390-001 rev. Y (robot dimensions, 1.3.4; working range, 1.7.1);
-       reproduces all 9 working-range positions of 1.7.1 within 0.05 mm. Ranges per 1.7.1 / RobotWare 7.15 MOC, speeds per 1.7.3.
-       Meshes: FRA-UAS library, decimated and re-attached to these DH frames. IO names are placeholders. -->
+  <!-- Geometry and axis data: ABB 3HAC077390-001 rev. Y (sections 1.3.4 and 1.7). Meshes from FRA-UAS. -->
   <RobotSystem name="RWTH-ABB-GoFa10" manufacturer="ABB" controller="omnicore">
     <Mechanisms>
       <RobotArm model="CRB15000-10/1.52" manufacturer="ABB" payload="10">
@@ -146,10 +138,6 @@
         </Joints>
       </RobotArm>
     </Mechanisms>
-    <IO>
-      <DO names="IIO_do1,IIO_do2,IIO_do3,IIO_do4,IIO_do5,IIO_do6,IIO_do7,IIO_do8"/>
-      <DI names="IIO_di1,IIO_di2,IIO_di3,IIO_di4,IIO_di5,IIO_di6,IIO_di7,IIO_di8,IIO_di9,IIO_di10,IIO_di11,IIO_di12,IIO_di13,IIO_di14,IIO_di15,IIO_di16"/>
-    </IO>
   </RobotSystem>
 
 </RobotSystems>
