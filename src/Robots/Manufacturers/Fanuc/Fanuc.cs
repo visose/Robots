@@ -20,7 +20,10 @@ public class RobotFanuc : RobotArm
     internal RobotFanuc(string model, double payload, MechanismBase mechanismBase, Joint[] joints)
         : base(model, Manufacturers.Fanuc, payload, mechanismBase, joints) { }
 
-    private protected override SphericalWristKinematics CreateSolver() => new(this);
+    private protected override MechanismKinematics CreateSolver() =>
+        NonSphericalWristKinematics.Supports(this)
+            ? new NonSphericalWristKinematics(this)
+            : new SphericalWristKinematics(this);
 
     public override double DegreeToRadian(double degree, int i)
     {

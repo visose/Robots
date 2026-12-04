@@ -1,5 +1,6 @@
 ﻿- version: 2.4.6
   changes:
+  - Fixed support for FANUC CRX models with offset wrists.
   - Fixed name collisions that broke references to tools and frames stored on the robot controller.
 
 - version: 2.4.5

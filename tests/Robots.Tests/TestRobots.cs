@@ -238,6 +238,25 @@ static class TestRobots
 
     public static RobotSystem FanucLrMate() => Parse(FanucLrMateXml);
 
+    public static RobotSystem FanucOffsetWrist(int a2, int d4, int d5, int d6) =>
+        Parse($"""
+            <RobotCell name="Fanuc-OffsetWrist" manufacturer="Fanuc">
+              <Mechanisms>
+                <RobotArm model="OffsetWrist" manufacturer="Fanuc" payload="20">
+                  <Base x="0" y="0" z="0" q1="1" q2="0" q3="0" q4="0"/>
+                  <Joints>
+                    <Revolute number="1" a="0" d="0" minrange="-180" maxrange="180" maxspeed="100"/>
+                    <Revolute number="2" a="{a2}" d="0" minrange="-180" maxrange="180" maxspeed="100"/>
+                    <Revolute number="3" a="0" d="0" minrange="-180" maxrange="180" maxspeed="100"/>
+                    <Revolute number="4" a="0" d="{d4}" minrange="-180" maxrange="180" maxspeed="100"/>
+                    <Revolute number="5" a="0" d="{d5}" minrange="-180" maxrange="180" maxspeed="100"/>
+                    <Revolute number="6" a="0" d="{d6}" minrange="-180" maxrange="180" maxspeed="100"/>
+                  </Joints>
+                </RobotArm>
+              </Mechanisms>
+            </RobotCell>
+            """);
+
     public static RobotSystem SphericalRobot(Manufacturers manufacturer) =>
         Parse(AbbIrb120Xml.Replace("manufacturer=\"ABB\"", $"manufacturer=\"{manufacturer}\"", StringComparison.Ordinal));
 

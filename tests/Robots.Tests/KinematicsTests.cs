@@ -5,6 +5,25 @@ namespace Robots.Tests;
 
 public class KinematicsTests
 {
+    [TestCase(710, 540, 150, 160)]
+    [TestCase(950, 750, 185, 180)]
+    public void FanucOffsetWristPreservesCartesianPose(int a2, int d4, int d5, int d6)
+    {
+        var robot = TestRobots.FanucOffsetWrist(a2, d4, d5, d6);
+        double[] degrees = [20, -35, 40, 35, 45, -25];
+        var joints = degrees.Select((degree, i) => robot.DegreeToRadian(degree, i)).ToArray();
+        var seed = degrees.Select((degree, i) => robot.DegreeToRadian(degree + 2, i)).ToArray();
+        var expected = robot.Kinematics([new JointTarget(joints)])[0].Planes[^1];
+        var actual = robot.Kinematics([new CartesianTarget(expected)], [seed])[0];
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(actual.Errors, Is.Empty);
+            Assert.That(actual.Planes[^1].Origin.DistanceTo(expected.Origin), Is.LessThan(1e-6));
+            Assert.That(GeometryMath.RotationAngle(actual.Planes[^1], expected), Is.LessThan(1e-7));
+        });
+    }
+
     [TestCase(0)]
     [TestCase(1e-10)]
     [TestCase(-1e-10)]
