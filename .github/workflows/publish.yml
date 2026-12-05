@@ -14,14 +14,27 @@ on:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
 
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
-      - run: dotnet run --project "build/Robots.Build/Robots.Build.csproj" ${{ github.event_name == 'push' && '--publish' || github.event.inputs.commands }}
+      - name: Sign in to NuGet
+        if: github.event_name == 'push' || contains(format(' {0} ', inputs.commands), ' --publish ')
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1
+        id: nuget
+        with:
+          user: visose
+      - name: Run release workflow
         env:
+          COMMANDS: ${{ github.event_name == 'push' && '--publish' || inputs.commands }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           YAK_TOKEN: ${{ secrets.YAK_TOKEN }}
-          NUGET_KEY: ${{ secrets.NUGET_KEY }}
+          NUGET_KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
+        run: |
+          read -r -a arguments <<< "$COMMANDS"
+          dotnet run --project build/Robots.Build/Robots.Build.csproj -- "${arguments[@]}"
