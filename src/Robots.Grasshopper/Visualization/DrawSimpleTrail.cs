@@ -10,8 +10,6 @@ public class DrawSimpleTrail() : Component(
     GH_Exposure.secondary)
 {
     SimpleTrail? _trail;
-    Program? _program;
-    int _mechanicalGroup;
 
     protected override void RegisterInputParams(GH_InputParamManager pManager)
     {
@@ -34,20 +32,14 @@ public class DrawSimpleTrail() : Component(
         if (inputProgram is not Program program || !program.HasSimulation)
             throw new RuntimeWarningException("Input program cannot be animated.");
 
-        if (!ReferenceEquals(program, _program) || mechanicalGroup != _mechanicalGroup)
-        {
-            _program = program;
-            _mechanicalGroup = mechanicalGroup;
+        if (_trail is null || !ReferenceEquals(program, _trail.Program) || mechanicalGroup != _trail.MechanicalGroup)
             _trail = new(program, length, mechanicalGroup);
-        }
-
-        if (_trail is not null)
-        {
+        else
             _trail.Length = length;
-            _trail.Update();
 
-            if (_trail.Polyline.Count >= 2)
-                _ = DA.SetData(0, new GH_Curve(_trail.Polyline.ToNurbsCurve()));
-        }
+        _trail.Update();
+
+        if (_trail.Polyline.Count >= 2)
+            _ = DA.SetData(0, new GH_Curve(_trail.Polyline.ToNurbsCurve()));
     }
 }

@@ -10,64 +10,55 @@ class ProgramMotionPlanner
     const double ContinuationStep = 50.0;
     const double AngularStep = PI / 18;
 
-    readonly record struct TargetSpeed(double DeltaTime, double MinTime, int LeadingJoint, SpeedType Type);
-    readonly record struct SegmentSpeed(double DeltaTime, double MinTime);
-    readonly record struct JointSpeed(double Time, int LeadingJoint);
-    readonly record struct MotionWarn(int Index, int Group, int Joint);
     readonly record struct ZoneCap(int Index, int Group, string Side, double Requested, double Used);
     enum EndpointMode { Interpolated, Direct, Continuation }
 
     readonly Program _program;
     readonly RobotSystem _robotSystem;
-    int _stationaryCount;
-    int _rotationCount;
-    int _axisCount;
-    int _externalCount;
+    readonly Target[] _targets;
+    readonly double[][] _prevJoints;
+    readonly EndpointMode[] _modes;
+    readonly MotionTiming _timing;
     int _zoneCapCount;
-    int _lastStationary = -1;
-    int _lastRotation = -1;
-    int _lastAxis = -1;
-    int _lastExternal = -1;
-    MotionWarn _firstStationary;
-    MotionWarn _firstRotation;
-    MotionWarn _firstAxis;
-    MotionWarn _firstExternal;
     ZoneCap _firstZoneCap;
     ZoneCap _worstZoneCap;
 
-    internal List<SystemTarget> Keyframes { get; } = [];
-    internal List<MotionSegment> Segments { get; } = [];
+    readonly List<MotionSegment> _segments;
+    internal SystemTarget? FirstKeyframe { get; private set; }
+    internal SystemTarget LastKeyframe { get => field.NotNull(); private set; }
+    internal IReadOnlyList<MotionSegment> Segments => _segments;
     internal List<SystemTarget> FixedTargets { get; }
 
-    internal ProgramMotionPlanner(Program program, List<SystemTarget> systemTarget, double stepSize)
+    internal ProgramMotionPlanner(Program program, List<SystemTarget> systemTargets, double stepSize)
     {
         _ = CheckFinite(stepSize, nameof(stepSize), "Step size must be finite.");
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(stepSize);
 
         _robotSystem = program.RobotSystem;
         _program = program;
+        _timing = new(program);
+        _segments = new(systemTargets.Count - 1);
+        _targets = new Target[_robotSystem.RobotCount];
+        _prevJoints = new double[_robotSystem.RobotCount][];
+        _modes = new EndpointMode[_robotSystem.RobotCount];
 
-        FixFirstTarget(systemTarget[0]);
+        FixFirstTarget(systemTargets[0]);
 
         var indexError = _program.Errors.Count == 0
-            ? FixTargetMotions(systemTarget, stepSize)
+            ? FixTargetMotions(systemTargets, stepSize)
             : 0;
 
-        AddMotionWarnings();
+        _timing.AddWarnings();
 
-        if (indexError == -1 && _program.Errors.Count == 0)
+        if (indexError == -1 && HasFlyby(systemTargets))
         {
-            BuildMotionSegments(systemTarget, stepSize);
+            ApplyFlybySegments(systemTargets, stepSize);
             AddZoneCapWarnings();
         }
-        else
-        {
-            AddLineSegments(Keyframes);
-        }
 
-        FixedTargets = (indexError != -1)
-             ? systemTarget.GetRange(0, indexError + 1)
-             : systemTarget;
+        FixedTargets = indexError != -1
+            ? systemTargets.GetRange(0, indexError + 1)
+            : systemTargets;
     }
 
     void FixFirstTarget(SystemTarget firstTarget)
@@ -112,17 +103,12 @@ class ProgramMotionPlanner
     int FixTargetMotions(List<SystemTarget> systemTargets, double stepSize)
     {
         double time = 0;
-        double[][]? prevJoints = null;
-        int groupCount = systemTargets[0].ProgramTargets.Count;
-        var modes = new EndpointMode[groupCount];
-        var targets = new Target[groupCount];
-
         for (int i = 0; i < systemTargets.Count; i++)
         {
-            var systemTarget = systemTargets[i];
-            prevJoints = i == 0
-                ? SetFirstKinematics(systemTarget, systemTargets, ref time)
-                : CheckMotionSegment(systemTargets, i, prevJoints, modes, targets, stepSize, ref time);
+            if (i == 0)
+                SetFirstKinematics(systemTargets, ref time);
+            else
+                CheckMotionSegment(systemTargets, i, stepSize, ref time);
 
             if (_program.Errors.Count > 0)
             {
@@ -135,86 +121,87 @@ class ProgramMotionPlanner
         return -1;
     }
 
-    double[][] SetFirstKinematics(SystemTarget systemTarget, List<SystemTarget> systemTargets, ref double time)
+    void SetFirstKinematics(List<SystemTarget> systemTargets, ref double time)
     {
-        var targets = systemTarget.ProgramTargets.Map(x => x.Target);
-        var kinematics = _robotSystem.Kinematics(targets);
+        var systemTarget = systemTargets[0];
+
+        for (int group = 0; group < _targets.Length; group++)
+            _targets[group] = systemTarget.ProgramTargets[group].Target;
+
+        var kinematics = _robotSystem.Kinematics(_targets);
         systemTarget.SetTargetKinematics(kinematics, _program);
         CheckUndefined(systemTarget, systemTargets);
-        Keyframes.Add(systemTarget.ShallowClone());
+        FirstKeyframe = systemTarget.ShallowClone();
+        LastKeyframe = FirstKeyframe;
         AddWaitTime(systemTarget, systemTarget, true, ref time);
         AddWaitTime(systemTarget, systemTarget, false, ref time);
         systemTarget.TotalTime = time;
 
-        return kinematics.JointSets();
+        _ = kinematics.JointSets(_prevJoints);
     }
 
-    double[][]? CheckMotionSegment(List<SystemTarget> systemTargets, int index, double[][]? prevJoints, EndpointMode[] modes, Target[] targets, double stepSize, ref double time)
+    void CheckMotionSegment(List<SystemTarget> systemTargets, int index, double stepSize, ref double time)
     {
         var systemTarget = systemTargets[index];
         var previous = systemTargets[index - 1];
-        SetEndpointModes(systemTarget, modes);
 
-        if (HasModeOtherThan(modes, EndpointMode.Interpolated))
-            prevJoints = SolveEndpoints(systemTarget, previous, prevJoints, modes, targets);
+        for (int group = 0; group < _modes.Length; group++)
+            _modes[group] = GetEndpointMode(systemTarget.ProgramTargets[group]);
+
+        if (HasModeOtherThan(EndpointMode.Interpolated))
+            SolveEndpoints(systemTarget, previous);
 
         if (_program.Errors.Count > 0)
-            return prevJoints;
+            return;
 
         // Endpoint solving must not replace the starting reference for path checking.
-        prevJoints = previous.JointSets(prevJoints);
+        _ = previous.JointSets(_prevJoints);
         AddWaitTime(systemTarget, previous, true, ref time);
-        var prevStep = InterpolateSegment(systemTarget, previous, modes, targets, ref prevJoints, stepSize, ref time, out var segmentTime);
+        var prevStep = InterpolateSegment(systemTarget, previous, stepSize, ref time, out var segmentTime);
 
         if (_program.Errors.Count > 0)
-            return prevJoints;
+            return;
 
         AddWaitTime(systemTarget, prevStep, false, ref time);
-        SetInterpolatedEndpoint(systemTarget, prevStep, modes);
+        SetInterpolatedEndpoint(systemTarget, prevStep);
         CheckUndefined(systemTarget, systemTargets);
         FinalizeTarget(systemTarget, prevStep, time, segmentTime);
-
-        return prevJoints;
     }
 
-    SystemTarget InterpolateSegment(SystemTarget systemTarget, SystemTarget previous, IReadOnlyList<EndpointMode> modes, Target[] targets, ref double[][]? prevJoints, double stepSize, ref double time, out SegmentSpeed totalSpeed)
+    SystemTarget InterpolateSegment(SystemTarget systemTarget, SystemTarget previous, double stepSize, ref double time, out SegmentSpeed totalSpeed)
     {
         int divisions = GetDivisions(systemTarget, previous, stepSize);
-        var prevStep = ResetTiming(previous.ShallowClone());
+        var prevStep = previous;
 
-        // An unsubdivided direct endpoint was already solved from the previous pose.
-        bool reuseEndpoint = divisions == 1
-            && !HasModeOtherThan(modes, EndpointMode.Direct)
-            && systemTarget.ProgramTargets.All(target => !target.IsJointMotion);
+        bool reuseEndpoint = divisions == 1 && !HasModeOtherThan(EndpointMode.Direct) && CanReuseEndpoint(systemTarget);
         totalSpeed = default;
 
         for (int step = 1; step <= divisions; step++)
         {
             double t = step / (double)divisions;
             var interTarget = systemTarget.ShallowClone();
+
             if (reuseEndpoint)
             {
-                var kinematics = systemTarget.ProgramTargets.MapToList(target => target.Kinematics);
-                prevJoints = kinematics.JointSets(prevJoints);
-                interTarget.SetTargetKinematics(kinematics, _program, prevStep);
+                _ = systemTarget.JointSets(_prevJoints);
             }
             else
             {
-                _ = systemTarget.Lerp(previous, _robotSystem, t, 0.0, 1.0, targets);
-                prevJoints = SolveSample(interTarget, targets, prevJoints, prevStep);
+                _ = systemTarget.Lerp(previous, _robotSystem, t, 0.0, 1.0, _targets);
+                SolveSample(interTarget, prevStep);
             }
 
             if (_program.Errors.Count == 0)
                 CheckConfigurationChange(prevStep, interTarget);
 
-            var speed = GetSegmentSpeed(interTarget, prevStep, 1.0 / divisions);
+            var speed = _timing.Measure(interTarget, prevStep, 1.0 / divisions);
 
-            time += speed.DeltaTime;
-            totalSpeed = new(totalSpeed.DeltaTime + speed.DeltaTime, totalSpeed.MinTime + speed.MinTime);
+            time = AdvanceTime(time, speed.DeltaTime);
+            totalSpeed = new(totalSpeed.DeltaTime + speed.DeltaTime, AdvanceTime(totalSpeed.MinTime, speed.MinTime));
             interTarget.DeltaTime = speed.DeltaTime;
             interTarget.MinTime = speed.MinTime;
             interTarget.TotalTime = time;
-            Keyframes.Add(interTarget);
+            AddLineSegment(interTarget);
             prevStep = interTarget;
 
             if (_program.Errors.Count > 0)
@@ -222,6 +209,28 @@ class ProgramMotionPlanner
         }
 
         return prevStep;
+    }
+
+    static bool CanReuseEndpoint(SystemTarget target)
+    {
+        if (target.ProgramTargets.All(t => !t.IsJointMotion))
+            return true;
+
+        // Only explicit arm joints can skip interpolation without resolving configurations or external axes again.
+        foreach (var part in target.ProgramTargets)
+        {
+            if (part.Target is not JointTarget { External.Length: 0 } joint)
+                return false;
+
+            // At t = 1 the zero contributed by the start can change the sign of a negative zero in the output.
+            foreach (double value in joint.Joints)
+            {
+                if (value == 0 && double.IsNegative(value))
+                    return false;
+            }
+        }
+
+        return true;
     }
 
     int GetDivisions(SystemTarget systemTarget, SystemTarget previous, double stepSize)
@@ -249,13 +258,13 @@ class ProgramMotionPlanner
                     ? target.Kinematics.Joints[i]
                     : target.Target.External[i - robotCount];
                 double step = joints[i] is PrismaticJoint ? stepSize : AngularStep;
-                divisions = Max(divisions, (int)Ceiling(Abs(end - prevTarget.Kinematics.Joints[i]) / step));
+                divisions = Max(divisions, MotionSegment.DivisionCount(Abs(end - prevTarget.Kinematics.Joints[i]) / step));
             }
 
             if (_robotSystem.RedundantJointIndex(target.Group) is int redundant && target.Target.External.Length == 1)
             {
                 double delta = target.Target.External[0] - prevTarget.Kinematics.Joints[redundant];
-                divisions = Max(divisions, (int)Ceiling(Abs(delta) / AngularStep));
+                divisions = Max(divisions, MotionSegment.DivisionCount(Abs(delta) / AngularStep));
             }
         }
 
@@ -263,7 +272,7 @@ class ProgramMotionPlanner
     }
 
     static int GetDivisions(Plane from, Plane to, double stepSize) =>
-        Max(1, (int)Ceiling(Max(from.Origin.DistanceTo(to.Origin) / stepSize, RotationAngle(from, to) / AngularStep)));
+        MotionSegment.DivisionCount(Max(from.Origin.DistanceTo(to.Origin) / stepSize, RotationAngle(from, to) / AngularStep));
 
     void CheckConfigurationChange(SystemTarget from, SystemTarget to)
     {
@@ -300,28 +309,14 @@ class ProgramMotionPlanner
         }
     }
 
-    void BuildMotionSegments(List<SystemTarget> systemTargets, double stepSize)
-    {
-        if (!HasFlyby(systemTargets))
-        {
-            AddLineSegments(Keyframes);
-            return;
-        }
-
-        ApplyFlybySegments(systemTargets, stepSize);
-    }
-
     void ApplyFlybySegments(List<SystemTarget> systemTargets, double stepSize)
     {
-        Keyframes.Clear();
-        Segments.Clear();
-
-        var first = ResetTiming(systemTargets[0].ShallowClone());
-        Keyframes.Add(first);
+        _segments.Clear();
+        var first = FirstKeyframe.NotNull();
+        LastKeyframe = first;
         AddHoldSegment(systemTargets[0].TotalTime);
 
-        var prevJoints = first.JointSets();
-        var targets = new Target[first.ProgramTargets.Count];
+        _ = first.JointSets(_prevJoints);
         var entryFractions = new double[first.ProgramTargets.Count];
         var exitFractions = new double[first.ProgramTargets.Count];
 
@@ -334,18 +329,13 @@ class ProgramMotionPlanner
             AddHoldSegment(motionStart);
             double entryFraction = SetEntryFractions(systemTargets, i, entryFractions);
             double entryTime = SegmentTime(motionStart, arrival, entryFraction);
-            var lastKeyframe = Keyframes[^1];
-            SystemTarget entry;
+            var entry = LastKeyframe;
 
-            if (lastKeyframe.Index == current.Index && Abs(lastKeyframe.TotalTime - entryTime) <= TimeTol)
+            if (entry.Index != current.Index || entry.TotalTime < entryTime)
             {
-                entry = lastKeyframe;
-            }
-            else
-            {
-                entry = CreateFractionKeyframe(previous, current, entryFractions, entryTime, ref prevJoints, lastKeyframe, targets);
-                AddCheckedSegment(new(lastKeyframe, entry), stepSize, targets, ref prevJoints);
-                entry = Keyframes[^1];
+                var end = CreateFractionKeyframe(previous, current, entryFractions, entryTime);
+                AddCheckedSegment(new(entry, end), stepSize);
+                entry = LastKeyframe;
             }
 
             if (_program.Errors.Count > 0)
@@ -360,24 +350,24 @@ class ProgramMotionPlanner
             var next = systemTargets[i + 1];
             double exitFraction = SetExitFractions(systemTargets, i, exitFractions);
             double exitTime = SegmentTime(current.TotalTime, next.TotalTime - LongestWaitTime(next, false), exitFraction);
-            var exit = CreateFractionKeyframe(current, next, exitFractions, exitTime, ref prevJoints, entry, targets);
+            var exit = CreateFractionKeyframe(current, next, exitFractions, exitTime);
 
             if (_program.Errors.Count > 0)
                 return;
 
-            AddCheckedSegment(new(entry, exit, current, next), stepSize, targets, ref prevJoints);
+            AddCheckedSegment(new(entry, exit, current, next), stepSize);
 
             if (_program.Errors.Count > 0)
                 return;
         }
     }
 
-    void AddCheckedSegment(MotionSegment segment, double stepSize, Target[] targets, ref double[][] prevJoints)
+    void AddCheckedSegment(MotionSegment segment, double stepSize)
     {
-        if (segment.End.TotalTime <= segment.Start.TotalTime + TimeTol)
+        if (segment.End.TotalTime <= segment.Start.TotalTime)
         {
-            Keyframes.Add(segment.End);
-            prevJoints = segment.End.JointSets(prevJoints);
+            LastKeyframe = segment.End;
+            _ = segment.End.JointSets(_prevJoints);
             return;
         }
 
@@ -387,17 +377,16 @@ class ProgramMotionPlanner
 
         var samples = new SystemTarget[divisions + 1];
         samples[0] = segment.Start;
-        prevJoints = segment.Start.JointSets(prevJoints);
+        _ = segment.Start.JointSets(_prevJoints);
 
         for (int i = 1; i <= divisions; i++)
         {
             double time = SegmentTime(segment.Start.TotalTime, segment.End.TotalTime, i / (double)divisions);
             var sample = segment.End.ShallowClone(segment.TargetIndex);
-            _ = segment.Lerp(_robotSystem, time, targets);
-            prevJoints = SolveSample(sample, targets, prevJoints, samples[i - 1]);
+            _ = segment.Lerp(_robotSystem, time, _targets);
+            SolveSample(sample, samples[i - 1]);
             SetKeyframeTiming(sample, time, samples[i - 1]);
             samples[i] = sample;
-            Keyframes.Add(sample);
 
             if (_program.Errors.Count > 0)
             {
@@ -408,34 +397,29 @@ class ProgramMotionPlanner
         }
 
         // Keep the segment geometry; samples provide local IK references for any playback order.
-        Segments.Add(segment with { CheckedSamples = samples });
+        LastKeyframe = samples[^1];
+        _segments.Add(segment with { CheckedSamples = samples });
     }
 
     void AddHoldSegment(double time)
     {
-        var start = Keyframes[^1];
+        var start = LastKeyframe;
 
         if (time <= start.TotalTime + TimeTol)
             return;
 
         var end = start.ShallowClone();
         SetKeyframeTiming(end, time, start);
-        AddLineSegment(start, end);
-        Keyframes.Add(end);
+        AddLineSegment(end);
     }
 
-    void AddLineSegments(List<SystemTarget> keyframes)
+    void AddLineSegment(SystemTarget end)
     {
-        for (int i = 1; i < keyframes.Count; i++)
-            AddLineSegment(keyframes[i - 1], keyframes[i]);
-    }
+        // Fine sampling can produce real motion shorter than the warning tolerance.
+        if (end.TotalTime > LastKeyframe.TotalTime)
+            _segments.Add(new(LastKeyframe, end));
 
-    void AddLineSegment(SystemTarget start, SystemTarget end)
-    {
-        if (end.TotalTime <= start.TotalTime + TimeTol)
-            return;
-
-        Segments.Add(new(start, end));
+        LastKeyframe = end;
     }
 
     static bool HasFlyby(List<SystemTarget> systemTargets)
@@ -549,21 +533,20 @@ class ProgramMotionPlanner
     static double SegmentTime(double start, double end, double t) =>
         start + (end - start) * Clamp(t, 0.0, 1.0);
 
-    SystemTarget CreateFractionKeyframe(SystemTarget previous, SystemTarget current, IReadOnlyList<double> fractions, double time, ref double[][] prevJoints, SystemTarget previousKeyframe, Target[] targets)
+    SystemTarget CreateFractionKeyframe(SystemTarget previous, SystemTarget current, IReadOnlyList<double> fractions, double time)
     {
         var keyframe = current.ShallowClone();
-        _ = current.LerpFractions(previous, _robotSystem, fractions, targets);
-        prevJoints = SolveSample(keyframe, targets, prevJoints, previousKeyframe);
-        SetKeyframeTiming(keyframe, time, previousKeyframe);
+        _ = current.LerpFractions(previous, _robotSystem, fractions, _targets);
+        SolveSample(keyframe, LastKeyframe);
+        SetKeyframeTiming(keyframe, time, LastKeyframe);
         return keyframe;
     }
 
-    double[][] SolveSample(SystemTarget sample, Target[] targets, double[][]? prevJoints, SystemTarget previous)
+    void SolveSample(SystemTarget sample, SystemTarget previous)
     {
-        var kinematics = _robotSystem.Kinematics(targets, prevJoints);
-        var joints = kinematics.JointSets(prevJoints);
+        var kinematics = _robotSystem.Kinematics(_targets, _prevJoints);
+        _ = kinematics.JointSets(_prevJoints);
         sample.SetTargetKinematics(kinematics, _program, previous);
-        return joints;
     }
 
     static void SetKeyframeTiming(SystemTarget keyframe, double time, SystemTarget previous)
@@ -574,14 +557,6 @@ class ProgramMotionPlanner
         keyframe.MinTime = keyframe.DeltaTime;
     }
 
-    static SystemTarget ResetTiming(SystemTarget systemTarget)
-    {
-        systemTarget.DeltaTime = 0;
-        systemTarget.TotalTime = 0;
-        systemTarget.MinTime = 0;
-        return systemTarget;
-    }
-
     void AddWaitTime(SystemTarget systemTarget, SystemTarget pose, bool runBefore, ref double time)
     {
         double wait = LongestWaitTime(systemTarget, runBefore);
@@ -589,10 +564,20 @@ class ProgramMotionPlanner
         if (wait <= TimeTol)
             return;
 
-        time += wait;
+        time = AdvanceTime(time, wait);
         var end = pose.ShallowClone();
-        SetKeyframeTiming(end, time, Keyframes[^1]);
-        Keyframes.Add(end);
+        SetKeyframeTiming(end, time, LastKeyframe);
+        AddLineSegment(end);
+    }
+
+    static double AdvanceTime(double start, double seconds)
+    {
+        double time = start + seconds;
+
+        if (!double.IsFinite(time))
+            throw new ArgumentException("Program duration must be finite. Check target speeds and wait times.");
+
+        return time;
     }
 
     static double LongestWaitTime(SystemTarget systemTarget, bool runBefore)
@@ -662,41 +647,6 @@ class ProgramMotionPlanner
     static double CapDelta(ZoneCap cap) =>
         cap.Requested - cap.Used;
 
-    void AddMotionWarnings()
-    {
-        AddMotionWarning(
-            _stationaryCount,
-            _firstStationary,
-            first => "Position and orientation do not change.",
-            (count, first) => $"Position and orientation do not change for {count} targets.");
-
-        AddMotionWarning(
-            _rotationCount,
-            _firstRotation,
-            first => "Rotation speed limit reached.",
-            (count, first) => $"Rotation speed limit reached in {count} targets.");
-
-        AddMotionWarning(
-            _axisCount,
-            _firstAxis,
-            first => $"Axis {first.Joint + 1} speed limit reached.",
-            (count, first) => $"Axis speed limit reached in {count} targets; first affected axis is {first.Joint + 1}.");
-
-        AddMotionWarning(
-            _externalCount,
-            _firstExternal,
-            first => $"External axis {first.Joint + 1} speed limit reached.",
-            (count, first) => $"External axis speed limit reached in {count} targets; first affected axis is {first.Joint + 1}.");
-    }
-
-    void AddMotionWarning(int count, MotionWarn first, Func<MotionWarn, string> singular, Func<int, MotionWarn, string> plural)
-        => _program.AddWarning(
-            count,
-            first.Index,
-            first.Group,
-            () => singular(first),
-            total => plural(total, first));
-
     static void CopyEndpoint(ProgramTarget target, ProgramTarget source)
     {
         target.Kinematics = source.Kinematics;
@@ -718,56 +668,34 @@ class ProgramMotionPlanner
         };
     }
 
-    void SetEndpointModes(SystemTarget systemTarget, EndpointMode[] modes)
+    void SolveEndpoints(SystemTarget systemTarget, SystemTarget previous)
     {
-        ArgumentOutOfRangeException.ThrowIfNotEqual(modes.Length, systemTarget.ProgramTargets.Count, nameof(modes));
-
-        for (int i = 0; i < modes.Length; i++)
-            modes[i] = GetEndpointMode(systemTarget.ProgramTargets[i]);
-    }
-
-    double[][] SolveEndpoints(SystemTarget systemTarget, SystemTarget previous, double[][]? prevJoints, IReadOnlyList<EndpointMode> modes, Target[] targets)
-    {
-        ArgumentOutOfRangeException.ThrowIfNotEqual(targets.Length, systemTarget.ProgramTargets.Count, nameof(targets));
-
-        foreach (var programTarget in systemTarget.ProgramTargets)
+        for (int group = 0; group < _targets.Length; group++)
         {
-            var prevTarget = previous.ProgramTargets[programTarget.Group];
+            _targets[group] = _modes[group] == EndpointMode.Direct
+                ? systemTarget.ProgramTargets[group].Target
+                : previous.ProgramTargets[group].Target;
+        }
 
-            if (modes[programTarget.Group] != EndpointMode.Direct)
-            {
-                targets[programTarget.Group] = prevTarget.Target;
+        var kinematics = _robotSystem.Kinematics(_targets, _prevJoints);
+
+        for (int group = 0; group < _modes.Length; group++)
+        {
+            if (_modes[group] != EndpointMode.Direct)
                 continue;
-            }
 
-            targets[programTarget.Group] = programTarget.Target;
+            systemTarget.ProgramTargets[group].SetTargetKinematics(kinematics[group], _program, previous.ProgramTargets[group]);
+            _prevJoints[group] = kinematics[group].Joints;
         }
 
-        var kinematics = _robotSystem.Kinematics(targets, prevJoints);
-        SetEndpoints(systemTarget, previous, kinematics, modes, EndpointMode.Direct);
-        var mergedJoints = MergePreviousJoints(prevJoints, kinematics, modes, EndpointMode.Direct);
-
-        if (!modes.Contains(EndpointMode.Continuation))
-            return mergedJoints;
-
-        var continuation = SolveContinuationEndpoint(systemTarget, previous, targets, mergedJoints, modes);
-        SetEndpoints(systemTarget, previous, continuation, modes, EndpointMode.Continuation);
-        return MergePreviousJoints(mergedJoints, continuation, modes, EndpointMode.Continuation);
+        if (_modes.Contains(EndpointMode.Continuation))
+            SolveContinuationEndpoint(systemTarget, previous);
     }
 
-    void SetEndpoints(SystemTarget systemTarget, SystemTarget previous, IReadOnlyList<KinematicSolution> kinematics, IReadOnlyList<EndpointMode> modes, EndpointMode mode)
-    {
-        foreach (var target in systemTarget.ProgramTargets)
-        {
-            if (modes[target.Group] == mode)
-                target.SetTargetKinematics(kinematics[target.Group], _program, previous.ProgramTargets[target.Group]);
-        }
-    }
-
-    IReadOnlyList<KinematicSolution> SolveContinuationEndpoint(SystemTarget systemTarget, SystemTarget previous, Target[] baseTargets, double[][] prevJoints, IReadOnlyList<EndpointMode> modes)
+    void SolveContinuationEndpoint(SystemTarget systemTarget, SystemTarget previous)
     {
         var continuations = systemTarget.ProgramTargets
-            .Where(target => modes[target.Group] == EndpointMode.Continuation)
+            .Where(target => _modes[target.Group] == EndpointMode.Continuation)
             .ToArray();
 
         var divisions = continuations.Map(target =>
@@ -777,14 +705,9 @@ class ProgramMotionPlanner
         });
 
         int maxSteps = divisions.Max();
-        IReadOnlyList<KinematicSolution>? kinematics = null;
-        var targets = new Target[baseTargets.Length];
 
         for (int step = 1; step <= maxSteps; step++)
         {
-            for (int i = 0; i < targets.Length; i++)
-                targets[i] = baseTargets[i];
-
             for (int i = 0; i < continuations.Length; i++)
             {
                 var target = continuations[i];
@@ -794,17 +717,20 @@ class ProgramMotionPlanner
                 var prevPlane = target.GetPrevPlane(prevTarget);
                 var plane = _robotSystem.CartesianLerp(prevPlane, target.Plane, t, 0.0, 1.0);
                 var external = LerpExternal(prevTarget, target, t);
-                targets[target.Group] = new CartesianTarget(plane, target.Target, configuration: null, Motions.Joint, external);
+                _targets[target.Group] = new CartesianTarget(plane, target.Target, configuration: null, Motions.Joint, external);
             }
 
-            kinematics = _robotSystem.Kinematics(targets, prevJoints);
-            prevJoints = kinematics.JointSets(prevJoints);
+            var kinematics = _robotSystem.Kinematics(_targets, _prevJoints);
+            _ = kinematics.JointSets(_prevJoints);
 
-            if (kinematics.Any(k => k.Errors.Count > 0))
-                break;
+            if (step < maxSteps && kinematics.All(k => k.Errors.Count == 0))
+                continue;
+
+            foreach (var target in continuations)
+                target.SetTargetKinematics(kinematics[target.Group], _program, previous.ProgramTargets[target.Group]);
+
+            break;
         }
-
-        return kinematics.NotNull();
     }
 
     double[] LerpExternal(ProgramTarget prevTarget, ProgramTarget target, double t)
@@ -817,36 +743,18 @@ class ProgramMotionPlanner
         if (prevTarget.Target.External.Length == end.Length)
             return JointTarget.Lerp(prevTarget.Target.External, end, t, 0.0, 1.0);
 
-        Span<double> start = stackalloc double[end.Length];
+        if (end.Length != 1 || _robotSystem.RedundantJointIndex(target.Group) is not int index)
+            throw new InvalidOperationException("External axis counts changed during interpolation.");
 
-        if (end.Length == 1 && _robotSystem.RedundantJointIndex(target.Group) is int index)
-            start[0] = prevTarget.Kinematics.Joints[index];
-
+        ReadOnlySpan<double> start = [prevTarget.Kinematics.Joints[index]];
         return JointTarget.Lerp(start, end, t, 0.0, 1.0);
     }
 
-    static double[][] MergePreviousJoints(double[][]? previous, IReadOnlyList<KinematicSolution> kinematics, IReadOnlyList<EndpointMode> modes, EndpointMode mode)
-    {
-        ArgumentOutOfRangeException.ThrowIfNotEqual(modes.Count, kinematics.Count, nameof(modes));
-
-        var result = previous ?? throw new InvalidOperationException("Previous joints are required when merging endpoint kinematics.");
-
-        ArgumentOutOfRangeException.ThrowIfNotEqual(result.Length, kinematics.Count, nameof(previous));
-
-        for (int group = 0; group < result.Length; group++)
-        {
-            if (modes[group] == mode)
-                result[group] = kinematics[group].Joints;
-        }
-
-        return result;
-    }
-
-    void SetInterpolatedEndpoint(SystemTarget systemTarget, SystemTarget prevStep, IReadOnlyList<EndpointMode> modes)
+    void SetInterpolatedEndpoint(SystemTarget systemTarget, SystemTarget prevStep)
     {
         foreach (var programTarget in systemTarget.ProgramTargets)
         {
-            if (modes[programTarget.Group] != EndpointMode.Interpolated)
+            if (_modes[programTarget.Group] != EndpointMode.Interpolated)
                 continue;
 
             programTarget.SetTargetKinematics(prevStep.ProgramTargets[programTarget.Group].Kinematics, _program, prevStep.ProgramTargets[programTarget.Group]);
@@ -871,174 +779,14 @@ class ProgramMotionPlanner
         }
     }
 
-    static bool HasModeOtherThan(IReadOnlyList<EndpointMode> modes, EndpointMode mode)
+    bool HasModeOtherThan(EndpointMode mode)
     {
-        for (int i = 0; i < modes.Count; i++)
+        for (int i = 0; i < _modes.Length; i++)
         {
-            if (modes[i] != mode)
+            if (_modes[i] != mode)
                 return true;
         }
 
         return false;
-    }
-
-    SegmentSpeed GetSegmentSpeed(SystemTarget systemTarget, SystemTarget previous, double timeScale)
-    {
-        double slowestDelta = 0;
-        double slowestMinTime = 0;
-
-        foreach (var target in systemTarget.ProgramTargets)
-        {
-            var speed = GetTargetSpeed(target, previous.ProgramTargets[target.Group], timeScale);
-            slowestDelta = Max(slowestDelta, speed.DeltaTime);
-            slowestMinTime = Max(slowestMinTime, speed.MinTime);
-            target.LeadingJoint = speed.LeadingJoint;
-            target.SpeedType = speed.Type;
-        }
-
-        return new(slowestDelta, slowestMinTime);
-    }
-
-    TargetSpeed GetTargetSpeed(ProgramTarget target, ProgramTarget prevTarget, double timeScale)
-    {
-        Plane prevPlane = target.GetPrevPlane(prevTarget);
-        var joints = _robotSystem.GetJoints(target.Group);
-        var axis = GetAxisSpeed(target, prevTarget, joints);
-        var external = GetExternalSpeed(target, prevTarget, joints);
-        var deltaTimes = GetDeltaTimes(target, prevPlane, axis.Time, external.Time, timeScale);
-        var delta = MaxDelta(deltaTimes);
-        int leadingJoint = axis.LeadingJoint;
-        var speedType = ClassifySpeed(target, delta.Time, delta.Index, external.LeadingJoint, ref leadingJoint);
-
-        return new(delta.Time, axis.Time, leadingJoint, speedType);
-    }
-
-    static JointSpeed GetAxisSpeed(ProgramTarget target, ProgramTarget prevTarget, IReadOnlyList<Joint> joints)
-    {
-        double deltaTime = 0;
-        int leadingJoint = -1;
-
-        for (int i = 0; i < target.Kinematics.Joints.Length; i++)
-        {
-            double currentTime = Abs(target.Kinematics.Joints[i] - prevTarget.Kinematics.Joints[i]) / joints[i].MaxSpeed;
-
-            if (currentTime > deltaTime)
-            {
-                deltaTime = currentTime;
-                leadingJoint = i;
-            }
-        }
-
-        return new(deltaTime, leadingJoint);
-    }
-
-    JointSpeed GetExternalSpeed(ProgramTarget target, ProgramTarget prevTarget, IReadOnlyList<Joint> joints)
-    {
-        double deltaTime = 0;
-        int leadingJoint = -1;
-        int jointCount = _robotSystem.GetRobotJointCount(target.Group);
-        int externalCount = _robotSystem.GetExternalJointCount(target.Group);
-
-        for (int i = 0; i < externalCount; i++)
-        {
-            int jointIndex = i + jointCount;
-            var joint = joints[jointIndex];
-            double jointSpeed = joint switch
-            {
-                PrismaticJoint => Min(joint.MaxSpeed, target.Target.Speed.TranslationExternal),
-                RevoluteJoint => Min(joint.MaxSpeed, target.Target.Speed.RotationExternal),
-                _ => joint.MaxSpeed
-            };
-
-            double currentTime = Abs(target.Kinematics.Joints[jointIndex] - prevTarget.Kinematics.Joints[jointIndex]) / jointSpeed;
-
-            if (currentTime > deltaTime)
-            {
-                deltaTime = currentTime;
-                leadingJoint = jointIndex;
-            }
-        }
-
-        return new(deltaTime, leadingJoint);
-    }
-
-    static Vector6d GetDeltaTimes(ProgramTarget target, Plane prevPlane, double axisTime, double externalTime, double timeScale)
-    {
-        var speed = target.Target.Speed;
-
-        if (speed.Time > 0)
-            return new(speed.Time * timeScale, 0, 0, 0, 0, 0);
-
-        double distance = prevPlane.Origin.DistanceTo(target.Plane.Origin);
-        double linearTime = distance / speed.TranslationSpeed;
-        double rotationTime = RotationAngle(prevPlane, target.Plane) / speed.RotationSpeed;
-
-        return new(linearTime, rotationTime, axisTime, externalTime, 0, 0);
-    }
-
-    static (int Index, double Time) MaxDelta(Vector6d values)
-    {
-        double max = 0;
-        int index = -1;
-
-        for (int i = 0; i < 4; i++)
-        {
-            if (values[i] > max)
-            {
-                max = values[i];
-                index = i;
-            }
-        }
-
-        return (index, max);
-    }
-
-    SpeedType ClassifySpeed(ProgramTarget target, double deltaTime, int deltaIndex, int externalLeadingJoint, ref int leadingJoint)
-    {
-        if (deltaTime < TimeTol)
-        {
-            TrackMotion(ref _stationaryCount, ref _lastStationary, ref _firstStationary, target);
-            return SpeedType.Tcp;
-        }
-
-        if (deltaIndex == 1)
-        {
-            TrackMotion(ref _rotationCount, ref _lastRotation, ref _firstRotation, target);
-            return SpeedType.Rotation;
-        }
-
-        if (deltaIndex == 2)
-        {
-            if (leadingJoint < 0)
-                throw new InvalidOperationException("Axis speed limit was reached, but no leading joint was found.");
-
-            TrackMotion(ref _axisCount, ref _lastAxis, ref _firstAxis, target, leadingJoint);
-            return SpeedType.Axis;
-        }
-
-        if (deltaIndex == 3)
-        {
-            if (externalLeadingJoint < 0)
-                throw new InvalidOperationException("External axis speed limit was reached, but no leading external joint was found.");
-
-            leadingJoint = externalLeadingJoint;
-            TrackMotion(ref _externalCount, ref _lastExternal, ref _firstExternal, target, externalLeadingJoint);
-            return SpeedType.External;
-        }
-
-        return SpeedType.Tcp;
-    }
-
-    static void TrackMotion(ref int count, ref int last, ref MotionWarn first, ProgramTarget target, int joint = -1)
-    {
-        if (target.Index == last)
-            return;
-
-        last = target.Index;
-
-        if (count == 0)
-            first = new(target.Index, target.Group, joint);
-
-        count++;
     }
 }

@@ -7,9 +7,10 @@ public class RemoteFranka : IRemote, IRemoteNotifier, IDisposable
 {
     readonly object _sync = new();
     User? _user;
-    string? _uploadedFile;
+    bool _uploading;
     bool _disposed;
 
+    internal string? PlayCommand { get; private set; }
     public Action? Update { get; set; }
     public List<string> Log { get; } = [];
 
@@ -21,52 +22,76 @@ public class RemoteFranka : IRemote, IRemoteNotifier, IDisposable
         get => _user?.IP;
         set
         {
-            if (string.IsNullOrWhiteSpace(value))
-            {
-                _user = null;
-                LogAdd("Invalid address.");
-                return;
-            }
+            var user = User.Parse(value);
 
-            try
+            lock (_sync)
             {
-                _user = new(value);
-            }
-            catch (UriFormatException)
-            {
-                _user = null;
-                LogAdd($"Invalid address: {value}.");
+                if (user is null)
+                    LogAdd("Invalid address.");
+
+                // Grasshopper sets the same address on each solution.
+                if (_user == user)
+                    return;
+
+                _user = user;
+                PlayCommand = null;
             }
         }
     }
 
-    public void Upload(IProgram program)
-    {
-        if (_user is null)
-        {
-            LogAdd("Error: IP is not set.");
-            return;
-        }
+    public void Upload(IProgram program) => Upload(program, Ftp.Upload);
 
-        if (program.Code is null)
+    internal void Upload(IProgram program, Action<byte[], string, User> upload)
+    {
+        User user;
+
+        lock (_sync)
         {
-            LogAdd("Error: Program code was not generated.");
-            return;
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            if (_uploading)
+                throw new InvalidOperationException("An upload is already in progress.");
+
+            PlayCommand = null;
+
+            if (_user is null)
+            {
+                LogAdd("Error: IP is not set.");
+                return;
+            }
+
+            user = _user;
+            _uploading = true;
         }
 
         try
         {
-            var code = string.Join("\n", program.Code[0].SelectMany(c => c));
-            var bytes = Encoding.UTF8.GetBytes(code);
+            var files = ProgramFile.RequireCode(program, filesPerGroup: 1);
+            string code = string.Join("\n", files[0][0]);
             string fileName = $"{program.Name}.py";
-            Ftp.Upload(bytes, fileName, _user);
-            _uploadedFile = fileName;
-            LogAdd("Program uploaded.");
+            upload(Encoding.UTF8.GetBytes(code), fileName, user);
 
+            lock (_sync)
+            {
+                if (!ReferenceEquals(user, _user))
+                {
+                    LogAdd("Controller changed during upload. Upload again before playing.");
+                    return;
+                }
+
+                string path = $"{user.ProgramsDir}/{fileName}".Replace("'", "'\\''", StringComparison.Ordinal);
+                PlayCommand = $"sudo -S python3 -u '{path}'";
+                LogAdd("Program uploaded.");
+            }
         }
         catch (Exception e)
         {
             LogAdd($"Error: FTP - {e.Message}");
+        }
+        finally
+        {
+            lock (_sync)
+                _uploading = false;
         }
     }
 
@@ -86,43 +111,43 @@ public class RemoteFranka : IRemote, IRemoteNotifier, IDisposable
 
     public void Play()
     {
-        if (_user is null)
+        lock (_sync)
         {
-            LogAdd("Error: IP is not set.");
-            return;
-        }
+            if (PlayCommand is null)
+            {
+                LogAdd(_user is null ? "Error: IP is not set." : "Error: File was not uploaded.");
+                return;
+            }
 
-        if (_uploadedFile is null)
-        {
-            LogAdd("Error: File was not uploaded.");
-            return;
+            Start(PlayCommand, sendPassword: true);
         }
-
-        Send($"echo -e '{_user.Password}\n' | sudo -S python3 -u {_user.ProgramsDir}/{_uploadedFile}");
     }
 
     public void Send(string message)
     {
         lock (_sync)
-        {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-
-            if (_task?.IsCompleted == false)
-                return;
-
-            if (_user is not { } user)
-            {
-                LogAdd("Error: IP is not set.");
-                return;
-            }
-
-            CancellationTokenSource cancellation = new();
-            _cancelToken = cancellation;
-            _task = Task.Run(() => Run(message, user, cancellation));
-        }
+            Start(message, sendPassword: false);
     }
 
-    async Task Run(string message, User user, CancellationTokenSource cancellation)
+    void Start(string message, bool sendPassword)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        if (_task?.IsCompleted == false)
+            return;
+
+        if (_user is not { } user)
+        {
+            LogAdd("Error: IP is not set.");
+            return;
+        }
+
+        CancellationTokenSource cancellation = new();
+        _cancelToken = cancellation;
+        _task = Task.Run(() => Run(message, user, sendPassword, cancellation));
+    }
+
+    async Task Run(string message, User user, bool sendPassword, CancellationTokenSource cancellation)
     {
         var token = cancellation.Token;
 
@@ -139,6 +164,13 @@ public class RemoteFranka : IRemote, IRemoteNotifier, IDisposable
 
             using var command = client.CreateCommand(message);
             var execution = command.ExecuteAsync(token);
+
+            if (sendPassword)
+            {
+                using StreamWriter input = new(command.CreateInputStream()) { NewLine = "\n" };
+                await input.WriteLineAsync(user.Password.AsMemory(), token).ConfigureAwait(false);
+            }
+
             await ReadOutput(command.OutputStream, execution, LogUpdate, token).ConfigureAwait(false);
 
             if (command.ExitStatus != 0)

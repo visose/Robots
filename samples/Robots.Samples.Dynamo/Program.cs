@@ -1,24 +1,23 @@
-using Autodesk.DesignScript.Geometry;
+﻿using Autodesk.DesignScript.Geometry;
 using Autodesk.DesignScript.Runtime;
+using Robots.Samples;
 
 namespace Robots.Dynamo;
 
-public class Program : IDisposable
+[method: IsVisibleInDynamoLibrary(false)]
+public class Program(Robots.Program program) : IDisposable
 {
-    readonly Robots.Program _program;
-
-    [IsVisibleInDynamoLibrary(false)]
-    public Program(Robots.Program program)
-    {
-        program.MeshPoser = new DynamoMeshPoser(program.RobotSystem);
-        _program = program;
-    }
+    HelixMeshPoser? _poser;
+    bool _disposed;
 
     [IsVisibleInDynamoLibrary(false)]
     public void Dispose()
     {
-        var poser = _program.MeshPoser as IDisposable;
-        poser?.Dispose();
+        if (_disposed)
+            return;
+
+        _disposed = true;
+        _poser?.Dispose();
         GC.SuppressFinalize(this);
     }
 
@@ -29,12 +28,22 @@ public class Program : IDisposable
     /// <returns>Joint planes</returns>
     public List<Plane> Simulation(double time)
     {
-        _program.Animate(time);
-        var planes = _program.CurrentSimulationPose.Kinematics
-             .SelectMany(k => k.Planes.Select(p => p.ToDPlane()));
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        program.Animate(time);
+        var pose = program.CurrentSimulationPose;
+        _poser ??= new(program.RobotSystem, RobotsViewExtension.Items, isDynamo: true);
+        _poser.Pose(pose.Kinematics, program.Targets[pose.TargetIndex]);
 
-        return [.. planes];
+        List<Plane> planes = new(pose.Kinematics.Sum(k => k.Planes.Length));
+
+        foreach (var solution in pose.Kinematics)
+        {
+            for (int i = 0; i < solution.Planes.Length; i++)
+                planes.Add(solution.Planes[i].ToDPlane());
+        }
+
+        return planes;
     }
 
-    public override string ToString() => $"Program(Name = {_program.Name})";
+    public override string ToString() => $"Program(Name = {program.Name})";
 }

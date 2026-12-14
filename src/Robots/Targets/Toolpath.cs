@@ -30,24 +30,8 @@ public class SimpleToolpath : IToolpath, IReadOnlyList<Target>
         _targets = [.. targets];
     }
 
-    public SimpleToolpath(IReadOnlyList<IToolpath> toolpaths)
-    {
-        int count = 0;
-
-        for (int i = 0; i < toolpaths.Count; i++)
-            count += toolpaths[i].Targets.Count;
-
-        _targets = new Target[count];
-        int index = 0;
-
-        for (int i = 0; i < toolpaths.Count; i++)
-        {
-            var targets = toolpaths[i].Targets;
-
-            for (int j = 0; j < targets.Count; j++)
-                _targets[index++] = targets[j];
-        }
-    }
+    public SimpleToolpath(IReadOnlyList<IToolpath> toolpaths) =>
+        _targets = toolpaths.FlattenToArray(t => t.Targets);
 
     public IEnumerator<Target> GetEnumerator() => ((IEnumerable<Target>)_targets).GetEnumerator();
     IEnumerator IEnumerable.GetEnumerator() => _targets.GetEnumerator();

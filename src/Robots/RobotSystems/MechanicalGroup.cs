@@ -12,7 +12,7 @@ public class MechanicalGroup
     public int RobotJointCount => Robot.Joints.Length;
     public int ExternalJointCount => Joints.Length - RobotJointCount;
     internal int PlaneCount => Joints.Length + Externals.Length + 2;
-    internal int RobotFlangePlaneIndex => PlaneCount - 2;
+    internal Mechanism? MovingBase { get; }
 
     readonly MechanicalGroupKinematics _kinematics;
 
@@ -41,6 +41,20 @@ public class MechanicalGroup
         Robot = robot ?? throw new ArgumentException("Mechanical groups must contain exactly one robot arm.", nameof(mechanisms));
         Externals = [.. mechanisms.Where(m => !ReferenceEquals(m, Robot))];
 
+        foreach (var mechanism in Externals)
+        {
+            if (!mechanism.MovesRobot)
+                continue;
+
+            if (MovingBase is not null)
+                throw new ArgumentException("Only one mechanism per group can have movesRobot set to true.", nameof(mechanisms));
+
+            MovingBase = mechanism;
+        }
+
+        for (int i = RobotJointCount; i < Joints.Length; i++)
+            Joints[i].ExternalIndex = i - RobotJointCount;
+
         _kinematics = new(this);
     }
 
@@ -50,8 +64,11 @@ public class MechanicalGroup
     internal KinematicSolution Kinematics(Target target, PreviousJoints prevJoints, Plane? coupledPlane, Plane? basePlane) =>
         _kinematics.Solve(target, prevJoints, coupledPlane, basePlane);
 
-    internal int ExternalFlangePlaneIndex(int mechanismIndex)
+    internal int FlangePlaneIndex(int mechanismIndex)
     {
+        if (mechanismIndex == -1)
+            return PlaneCount - 2;
+
         ArgumentOutOfRangeException.ThrowIfNegative(mechanismIndex);
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(mechanismIndex, Externals.Length);
 
@@ -93,17 +110,14 @@ public class MechanicalGroup
 
     internal double[] RadiansToDegreesExternal(Target target)
     {
-        int externalCount = ExternalJointCount;
-        double[] values = new double[externalCount];
-        int robotJointCount = RobotJointCount;
+        double[] values = new double[ExternalJointCount];
 
         foreach (var mechanism in Externals)
         {
             foreach (var joint in mechanism.Joints)
             {
-                int index = joint.Number - robotJointCount;
-                double value = index < target.External.Length ? target.External[index] : 0;
-                values[index] = mechanism.RadianToDegree(value, joint.Index);
+                int index = joint.ExternalIndex;
+                values[index] = mechanism.RadianToDegree(target.External[index], joint.Index);
             }
         }
 

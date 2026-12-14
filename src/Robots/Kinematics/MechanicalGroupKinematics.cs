@@ -6,80 +6,70 @@ class MechanicalGroupKinematics(MechanicalGroup group)
 {
     public KinematicSolution Solve(Target target, PreviousJoints prevJoints, Plane? coupledPlane, Plane? basePlane)
     {
-        int jointCount = group.Joints.Length;
+        var coupledMechanism = GetCoupledMechanism(target, group);
 
-        KinematicSolution solution = new() { Joints = new double[jointCount] };
-        var planes = new Plane[jointCount + group.Externals.Length + 2];
+        if (group.Externals.Length == 0)
+        {
+            var result = SolveRobot(target, prevJoints, coupledPlane, basePlane);
+
+            // A joint target lends its array to the arm solver. Group results own their joint values.
+            if (target is JointTarget)
+                result.Joints = [.. result.Joints];
+
+            return result;
+        }
+
+        KinematicSolution solution = new() { Joints = new double[group.Joints.Length], Planes = new Plane[group.PlaneCount] };
         int planeIndex = 0;
-        Span<double> prevScratch = stackalloc double[jointCount];
+        Span<double> prevScratch = group.ExternalJointCount <= 32
+            ? stackalloc double[group.ExternalJointCount]
+            : new double[group.ExternalJointCount];
 
         Plane? robotBase = basePlane;
-        Mechanism? coupledMechanism = GetCoupledMechanism(target, group);
 
         foreach (var external in group.Externals)
         {
-            var externalPrevJoints = GetMechanismPreviousJoints(prevJoints, external, prevScratch);
+            var externalPrevJoints = prevJoints.HasValue ? ProjectPreviousJoints(prevJoints, external, prevScratch) : default;
             var externalKinematics = external.Kinematics(target, externalPrevJoints, basePlane);
 
             CopyJoints(solution.Joints, external, externalKinematics);
-            AddPlanes(externalKinematics, planes, ref planeIndex);
+            AddPlanes(externalKinematics, solution.Planes, ref planeIndex);
 
             solution.AddErrors(externalKinematics.Errors);
 
             if (external == coupledMechanism)
                 coupledPlane = externalKinematics.Planes[^1];
 
-            if (external.MovesRobot)
+            if (external == group.MovingBase)
                 robotBase = externalKinematics.Planes[^1];
         }
 
-        if (coupledPlane is not null)
-            target = WithCoupledFrame(target, coupledPlane.Value);
+        PreviousJoints robotPrevJoints = prevJoints.HasValue ? new(prevJoints.Values[..group.RobotJointCount]) : default;
+        var robot = SolveRobot(target, robotPrevJoints, coupledPlane, robotBase);
 
-        var robot = group.Robot;
-        var robotPrevJoints = GetMechanismPreviousJoints(prevJoints, robot, prevScratch);
-        var robotKinematics = robot.Kinematics(target, robotPrevJoints, robotBase);
+        CopyJoints(solution.Joints, group.Robot, robot);
+        AddPlanes(robot, solution.Planes, ref planeIndex);
+        solution.Configuration = robot.Configuration;
+        solution.AddErrors(robot.Errors);
 
-        CopyJoints(solution.Joints, robot, robotKinematics);
-        AddPlanes(robotKinematics, planes, ref planeIndex);
-        solution.Configuration = robotKinematics.Configuration;
-        solution.AddErrors(robotKinematics.Errors);
-
-        Plane toolPlane = target.Tool.Tcp;
-        var lastPlane = planes[planeIndex - 1];
-        toolPlane.Orient(ref lastPlane);
-        planes[planeIndex++] = toolPlane;
-
-        if (planeIndex != planes.Length)
+        if (planeIndex != solution.Planes.Length)
             throw new InvalidOperationException("Mechanical group kinematics produced an unexpected number of planes.");
 
-        solution.Planes = planes;
         return solution;
+    }
+
+    KinematicSolution SolveRobot(Target target, PreviousJoints prevJoints, Plane? coupledPlane, Plane? basePlane)
+    {
+        if (coupledPlane is Plane plane)
+            target = WithCoupledFrame(target, plane);
+
+        return group.Robot.Solver.Solve(target, prevJoints, basePlane, includeTool: true);
     }
 
     static Mechanism? GetCoupledMechanism(Target target, MechanicalGroup group) =>
         target.Frame.CoupledMechanism == -1 || target.Frame.CoupledMechanicalGroup != group.Index
             ? null
             : group.Externals[target.Frame.CoupledMechanism];
-
-    static PreviousJoints GetMechanismPreviousJoints(PreviousJoints prevJoints, Mechanism mechanism, Span<double> scratch)
-    {
-        if (!prevJoints.HasValue)
-            return default;
-
-        var values = prevJoints.Values;
-
-        if (values.Length != mechanism.Joints.Length)
-            return ProjectPreviousJoints(prevJoints, mechanism, scratch);
-
-        for (int i = 0; i < values.Length; i++)
-        {
-            if (mechanism.Joints[i].Number != i)
-                return ProjectPreviousJoints(prevJoints, mechanism, scratch);
-        }
-
-        return prevJoints;
-    }
 
     static PreviousJoints ProjectPreviousJoints(PreviousJoints prevJoints, Mechanism mechanism, Span<double> scratch)
     {
@@ -109,6 +99,6 @@ class MechanicalGroupKinematics(MechanicalGroup group)
         var plane = frame.Plane;
         plane.Orient(ref coupledPlane);
         Frame coupledFrame = new(plane, frame.CoupledMechanism, frame.CoupledMechanicalGroup, frame.HasName ? frame.Name : null, frame.UseController, frame.Number);
-        return target.WithFrame(coupledFrame);
+        return target.WithAttributes(target.Tool, coupledFrame, target.Speed, target.Zone);
     }
 }

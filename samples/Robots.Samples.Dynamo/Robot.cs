@@ -1,11 +1,10 @@
-using Autodesk.DesignScript.Runtime;
+﻿using Autodesk.DesignScript.Runtime;
 using Rhino.Geometry;
 
 namespace Robots.Dynamo;
 
 public class Robot
 {
-    // static
     /// <summary>
     /// Load a robot system
     /// </summary>
@@ -17,7 +16,6 @@ public class Robot
         return new(system);
     }
 
-    // instance
     [IsVisibleInDynamoLibrary(false)]
     public RobotSystem System { get; }
 

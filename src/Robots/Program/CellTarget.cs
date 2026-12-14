@@ -4,8 +4,8 @@ namespace Robots;
 
 public class SystemTarget
 {
-    public IReadOnlyList<ProgramTarget> ProgramTargets { get; internal set; }
-    public int Index { get; internal set; }
+    public IReadOnlyList<ProgramTarget> ProgramTargets { get; private set; }
+    public int Index { get; private set; }
     public double TotalTime { get; internal set; }
     public double DeltaTime { get; internal set; }
     internal double MinTime { get; set; }
@@ -24,12 +24,12 @@ public class SystemTarget
         return result;
     }
 
-    internal SystemTarget(List<ProgramTarget> groupTargets, int index)
+    internal SystemTarget(ProgramTarget[] groupTargets, int index)
     {
         foreach (var target in groupTargets)
             target.SystemTarget = this;
 
-        ProgramTargets = groupTargets.AsReadOnly();
+        ProgramTargets = Array.AsReadOnly(groupTargets);
         Index = index;
     }
 
@@ -40,7 +40,12 @@ public class SystemTarget
         if (index != -1)
             systemTarget.Index = index;
 
-        systemTarget.ProgramTargets = systemTarget.ProgramTargets.MapToList(x => x.ShallowClone(systemTarget)).AsReadOnly();
+        var targets = new ProgramTarget[ProgramTargets.Count];
+
+        for (int i = 0; i < targets.Length; i++)
+            targets[i] = ProgramTargets[i].ShallowClone(systemTarget);
+
+        systemTarget.ProgramTargets = Array.AsReadOnly(targets);
         return systemTarget;
     }
 
@@ -58,14 +63,6 @@ public class SystemTarget
             targets[i] = ProgramTargets[i].Lerp(prevTarget.ProgramTargets[i], robot, t, start, end);
 
         return targets;
-    }
-
-    internal Target[] LerpFractions(SystemTarget prevTarget, RobotSystem robot, IReadOnlyList<double> fractions)
-    {
-        ArgumentOutOfRangeException.ThrowIfNotEqual(fractions.Count, ProgramTargets.Count, nameof(fractions));
-
-        var targets = new Target[ProgramTargets.Count];
-        return LerpFractions(prevTarget, robot, fractions, targets);
     }
 
     internal Target[] LerpFractions(SystemTarget prevTarget, RobotSystem robot, IReadOnlyList<double> fractions, Target[] targets)

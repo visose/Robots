@@ -3,33 +3,71 @@ using static Robots.Util;
 
 namespace Robots;
 
-public class SimpleTrail(Program program, double maxLength, int mechanicalGroup = 0)
+public class SimpleTrail
 {
-    readonly Program _program = program;
-    readonly int _mechanicalGroup = mechanicalGroup;
-    double _time = program.CurrentSimulationPose.CurrentTime;
+    double _time;
+    double _length;
 
-    public double Length { get; set => field = CheckLength(value); } = CheckLength(maxLength);
+    internal Program Program { get; }
+    internal int MechanicalGroup { get; }
+    public double Length
+    {
+        get;
+        set
+        {
+            _ = CheckFinite(value, nameof(value), "Trail length must be finite.");
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            field = value;
+        }
+    }
+
     public Polyline Polyline { get; } = [];
+
+    public SimpleTrail(Program program, double maxLength, int mechanicalGroup = 0)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(mechanicalGroup);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(mechanicalGroup, program.RobotSystem.RobotCount);
+        Program = program;
+        MechanicalGroup = mechanicalGroup;
+        Length = maxLength;
+        _time = program.CurrentSimulationPose.CurrentTime;
+    }
 
     public void Update()
     {
-        var currentTime = _program.CurrentSimulationPose.CurrentTime;
+        var pose = Program.CurrentSimulationPose;
+        var point = pose.GetLastPlane(MechanicalGroup).Origin;
 
-        if (currentTime < _time)
+        if (pose.CurrentTime < _time)
             Polyline.Clear();
 
-        _time = currentTime;
-        Polyline.Add(_program.CurrentSimulationPose.GetLastPlane(_mechanicalGroup).Origin);
+        _time = pose.CurrentTime;
 
-        while (Polyline.Length > Length)
-            Polyline.RemoveAt(0);
-    }
+        if (Polyline.Count == 0)
+        {
+            Polyline.Add(point);
+            _length = 0;
+            return;
+        }
 
-    static double CheckLength(double length)
-    {
-        _ = CheckFinite(length, nameof(length), "Trail length must be finite.");
-        ArgumentOutOfRangeException.ThrowIfNegative(length);
-        return length;
+        if (point != Polyline[^1])
+        {
+            _length += Polyline[^1].DistanceTo(point);
+            Polyline.Add(point);
+        }
+
+        int trim = 0;
+
+        while (_length > Length && trim < Polyline.Count - 1)
+        {
+            _length -= Polyline[trim].DistanceTo(Polyline[trim + 1]);
+            trim++;
+        }
+
+        if (trim > 0)
+            Polyline.RemoveRange(0, trim);
+
+        if (Polyline.Count == 1)
+            _length = 0;
     }
 }

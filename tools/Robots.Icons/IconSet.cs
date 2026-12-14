@@ -88,15 +88,16 @@ static class IconSet
                 g.Line(Orange, 2.3, P(25, 30), P(33, 30));
                 break;
             case "Frame":
-                DrawAxes(g, 23.5, 30.5, 13.0);
+                DrawAxes(g, 23, 28, 14, MetalLight);
                 break;
             case "Joints":
-                g.Line(Ink, 4.4, P(15, 30), P(22, 21), P(30, 19), P(36, 26));
-                g.Line(Orange, 2.5, P(15, 30), P(22, 21), P(30, 19), P(36, 26));
+                var joints = Points(14, 31, 20, 17, 33, 26);
+                g.Line(MetalLight, 4.2, joints);
 
-                foreach (var (x, y) in new[] { P(15, 30), P(22, 21), P(30, 19), P(36, 26) })
+                foreach (var (x, y) in joints)
                 {
-                    g.Ellipse((x - 2.6, y - 2.6, x + 2.6, y + 2.6), OrangeLight, Ink, 0.9);
+                    g.Ellipse((x - 4, y - 4, x + 4, y + 4), Orange, Ink, 1);
+                    g.Ellipse((x - 1.6, y - 1.6, x + 1.6, y + 1.6), Ink);
                 }
 
                 break;
@@ -114,22 +115,18 @@ static class IconSet
                 DrawRobot(g, 8, 7.5, 0.72);
                 break;
             case "Speed":
-                DrawGauge(g, 24, 29, 12);
+                DrawGauge(g, 24, 29, 12.5, onDark: true);
                 break;
             case "Target":
-                DrawCrosshair(g, 24, 24, 9.5, shadow: false);
+                DrawCrosshair(g, 24, 24, 11.5, onDark: true);
                 break;
             case "Tool":
-                DrawGripper(g, 24, 21, 0.72);
+                DrawGripper(g, 24, 22, 0.78, onDark: true);
                 break;
             case "Toolpath":
-                DrawWave(g, Points(15, 31, 19, 23, 25, 24, 31, 18, 36, 20), Orange, 2.7);
-
-                foreach (var (x, y) in new[] { P(15, 31), P(25, 24), P(36, 20) })
-                {
-                    g.Ellipse((x - 2.3, y - 2.3, x + 2.3, y + 2.3), OrangeLight, Ink, 0.75);
-                }
-
+                g.Line(Orange, 2.8, P(12, 30), P(20, 19), P(27, 27), P(34, 18));
+                g.Ellipse((9.5, 27.5, 14.5, 32.5), OrangeLight);
+                g.Polygon(OrangeLight, points: Points(36, 15, 34.8, 23.5, 28.5, 18.5));
                 break;
             case "Zone":
                 g.Line(Ink, 3.8, P(15, 31), P(23, 25), P(34, 27));
@@ -154,9 +151,7 @@ static class IconSet
         switch (name)
         {
             case "CheckCollisions":
-                DrawRobot(g, 1, 3, 1.0);
-                g.Rounded((27, 23, 39, 35), 3, MetalLight, Ink, 1.2);
-                DrawCheckBadge(g);
+                DrawCollision(g);
                 break;
             case "CreateFrame":
                 DrawAxes(g, 17, 32, 18);
@@ -204,12 +199,12 @@ static class IconSet
                 DrawSimpleTrail(g);
                 break;
             case "FromPlane":
-                DrawPlaneAxes(g, 5, 33, 27);
+                DrawPlaneAxes(g, 4);
                 DrawDeconstructPorts(g);
                 break;
             case "GetPlane":
                 DrawConstructPorts(g);
-                DrawPlaneAxes(g, 17, 33, 27);
+                DrawPlaneAxes(g, 20);
                 break;
             case "Group":
                 foreach (var (order, x, y) in new[] { (0, 10.0, 25.0), (1, 16.0, 17.0), (2, 22.0, 9.0) })
@@ -333,10 +328,14 @@ static class IconSet
         g.Polygon(Ink, points: [P(cx - 2.0, cy - 4.2), P(cx - 2.0, cy + 4.2), P(cx + 4.8, cy)]);
     }
 
-    static void DrawCheckBadge(IconCanvas g)
+    static void DrawCollision(IconCanvas g)
     {
-        var (cx, cy) = DrawBadgeBase(g);
-        g.Line(Ink, 2.1, P(cx - 3.8, cy + 0.3), P(cx - 1.1, cy + 3.1), P(cx + 4.4, cy - 3.5));
+        DrawRobot(g, -1, 6, 0.91);
+        g.Rounded((33, 22, 43, 41), 1.5, MetalDark, Ink, 1.4);
+        g.Line(MetalLight, 1.5, P(35, 26), P(35, 38));
+        var impact = Points(33, 10, 36, 16, 43, 13, 40, 20, 45, 24, 38, 25, 36, 32, 32, 26, 25, 29, 28, 22, 23, 18, 31, 17);
+        g.Polygon(Orange, Ink, 1.3, impact);
+        g.Polygon(OrangeLight, points: Points(34, 16, 36, 20, 40, 22, 35, 23, 34, 27, 32, 23, 28, 21, 33, 20));
     }
 
     static void DrawLoadBadge(IconCanvas g)
@@ -354,11 +353,11 @@ static class IconSet
         g.Line(Color(172, 181, 181, 225), 0.95, points[0], points[1], points[2]);
     }
 
-    static void DrawAxes(IconCanvas g, double cx = 18.0, double cy = 31.0, double size = 17.0)
+    static void DrawAxes(IconCanvas g, double cx = 18.0, double cy = 31.0, double size = 17.0, SKColor? depthColor = null)
     {
         DrawArrow(g, P(cx, cy), P(cx + size, cy), Orange);
         DrawArrow(g, P(cx, cy), P(cx, cy - size), Orange);
-        DrawArrow(g, P(cx, cy), P(cx - size * 0.68, cy + size * 0.45), MetalDark, 2.6);
+        DrawArrow(g, P(cx, cy), P(cx - size * 0.68, cy + size * 0.45), depthColor ?? MetalDark, 2.6);
         g.Ellipse((cx - 4.0, cy - 4.0, cx + 4.0, cy + 4.0), OrangeLight, Ink, 1.2);
     }
 
@@ -398,11 +397,11 @@ static class IconSet
         }
     }
 
-    static void DrawGripper(IconCanvas g, double cx = 24.0, double cy = 21.0, double scale = 1.0)
+    static void DrawGripper(IconCanvas g, double cx = 24.0, double cy = 21.0, double scale = 1.0, bool onDark = false)
     {
         var s = scale;
         g.Rounded((cx - 5 * s, cy - 15 * s, cx + 5 * s, cy - 5 * s), 1.8 * s, MetalLight, Ink, 1.3 * s);
-        g.Rounded((cx - 10 * s, cy - 6 * s, cx + 10 * s, cy + 2 * s), 2.0 * s, MetalDark, Ink, 1.4 * s);
+        g.Rounded((cx - 10 * s, cy - 6 * s, cx + 10 * s, cy + 2 * s), 2.0 * s, onDark ? Orange : MetalDark, Ink, 1.4 * s);
         g.Line(Ink, 5.0 * s, P(cx - 7 * s, cy + 1 * s), P(cx - 14 * s, cy + 11 * s), P(cx - 10 * s, cy + 17 * s));
         g.Line(Ink, 5.0 * s, P(cx + 7 * s, cy + 1 * s), P(cx + 14 * s, cy + 11 * s), P(cx + 10 * s, cy + 17 * s));
         g.Line(MetalLight, 2.7 * s, P(cx - 7 * s, cy + 1 * s), P(cx - 14 * s, cy + 11 * s), P(cx - 10 * s, cy + 17 * s));
@@ -465,24 +464,26 @@ static class IconSet
         g.Line(Orange, 2.4, P(x + 20, y + 20), P(x + 29, y + 20));
     }
 
-    static void DrawCrosshair(IconCanvas g, double cx = 22.0, double cy = 21.5, double radius = 13.0, bool shadow = true)
+    static void DrawCrosshair(IconCanvas g, double cx = 22.0, double cy = 21.5, double radius = 13.0, bool onDark = false)
     {
-        if (shadow)
+        if (!onDark)
         {
             g.Ellipse((cx - radius + 1, cy - radius + 1, cx + radius + 1, cy + radius + 1), Shadow);
         }
 
         g.Ellipse((cx - radius, cy - radius, cx + radius, cy + radius), null, Ink, 2.2);
         g.Ellipse((cx - radius + 2.8, cy - radius + 2.8, cx + radius - 2.8, cy + radius - 2.8), null, Orange, 2.1);
-        g.Line(Ink, 1.6, P(cx - radius - 4, cy), P(cx + radius + 4, cy));
-        g.Line(Ink, 1.6, P(cx, cy - radius - 4), P(cx, cy + radius + 4));
-        g.Ellipse((cx - 3, cy - 3, cx + 3, cy + 3), MetalLight, Ink, 1.1);
+        var cross = onDark ? MetalLight : Ink;
+        var span = radius + (onDark ? 2 : 4);
+        g.Line(cross, onDark ? 2 : 1.6, P(cx - span, cy), P(cx + span, cy));
+        g.Line(cross, onDark ? 2 : 1.6, P(cx, cy - span), P(cx, cy + span));
+        g.Ellipse((cx - 3, cy - 3, cx + 3, cy + 3), onDark ? OrangeLight : MetalLight, Ink, 1.1);
     }
 
-    static void DrawGauge(IconCanvas g, double cx = 24, double cy = 28, double radius = 16)
+    static void DrawGauge(IconCanvas g, double cx = 24, double cy = 28, double radius = 16, bool onDark = false)
     {
         g.Arc((cx - radius + 1, cy - radius + 1, cx + radius + 1, cy + radius + 1), 190, 350, Shadow, 4.0);
-        g.Arc((cx - radius, cy - radius, cx + radius, cy + radius), 190, 350, Ink, 4.4);
+        g.Arc((cx - radius, cy - radius, cx + radius, cy + radius), 190, 350, onDark ? MetalDark : Ink, 4.4);
         g.Arc((cx - radius, cy - radius, cx + radius, cy + radius), 190, 315, Orange, 2.8);
 
         foreach (var angle in new[] { 205, 235, 265, 295, 325 })
@@ -490,20 +491,21 @@ static class IconSet
             var radians = Math.PI * angle / 180.0;
             var p1 = P(cx + (radius - 5) * Math.Cos(radians), cy + (radius - 5) * Math.Sin(radians));
             var p2 = P(cx + (radius - 2) * Math.Cos(radians), cy + (radius - 2) * Math.Sin(radians));
-            g.Line(Ink, 1.2, p1, p2);
+            g.Line(onDark ? MetalLight : Ink, 1.2, p1, p2);
         }
 
         g.Line(Ink, 3.5, P(cx, cy), P(cx + 9, cy - 8));
-        g.Line(MetalDark, 2.0, P(cx, cy), P(cx + 9, cy - 8));
+        g.Line(onDark ? Paper : MetalDark, onDark ? 2.5 : 2, P(cx, cy), P(cx + 9, cy - 8));
         g.Ellipse((cx - 3, cy - 3, cx + 3, cy + 3), MetalLight, Ink, 1.0);
     }
 
-    static void DrawPlaneAxes(IconCanvas g, double x = 7, double y = 31, double width = 29)
+    static void DrawPlaneAxes(IconCanvas g, double x)
     {
-        var origin = P(x + 8, y + 5);
-        DrawArrow(g, origin, P(origin.X + width * 0.72, origin.Y - 4), Orange, 2.1);
-        DrawArrow(g, origin, P(origin.X + 2, origin.Y - 16), Orange, 2.1);
-        g.Ellipse((origin.X - 2.5, origin.Y - 2.5, origin.X + 2.5, origin.Y + 2.5), OrangeLight, Ink, 0.75);
+        var origin = P(x + 1, 32);
+        g.Polygon(MetalLight, InkSoft, 1.2, origin, P(x + 7, 12), P(x + 24, 16), P(x + 18, 36));
+        DrawArrow(g, origin, P(x + 8, 9), Orange, 2.2);
+        DrawArrow(g, origin, P(x + 23, 37), Orange, 2.2);
+        g.Ellipse((x - 1.7, 29.3, x + 3.7, 34.7), OrangeLight, Ink, 1);
     }
 
     static void DrawDeconstructPorts(IconCanvas g)
@@ -548,19 +550,21 @@ static class IconSet
 
     static void DrawDegreesToRadians(IconCanvas g)
     {
-        var pivot = P(15, 34);
-        g.Ellipse((pivot.X - 3.2, pivot.Y - 3.2, pivot.X + 3.2, pivot.Y + 3.2), OrangeLight, Ink, 0.9);
-        g.Line(Ink, 2.0, pivot, P(39, 34));
-        g.Line(Ink, 2.0, pivot, P(30, 16));
-        g.Ellipse((30.5, 13.0, 36.0, 18.5), null, Ink, 1.1);
+        var pivot = P(9, 36);
+        g.Line(Shadow, 3.2, P(28, 9), P(10, 37), P(42, 37));
+        g.Line(Ink, 3.2, P(27, 8), pivot, P(41, 36));
+        g.Arc((-11, 16, 29, 56), -57.3, 0, Ink, 5.2);
+        g.Arc((-11, 16, 29, 56), -57.3, 0, Orange, 3.2);
+        g.Ellipse((5.5, 32.5, 12.5, 39.5), OrangeLight, Ink, 1.3);
+        g.Ellipse((33, 7, 40, 14), Paper, Ink, 2);
     }
 
     static void DrawSimpleTrail(IconCanvas g)
     {
-        DrawRobot(g, 2, 12, 0.68);
-        (double X, double Y)[] trail = [P(30, 24), P(34, 20), P(38, 23), P(43, 18)];
-        g.Line(Shadow, 0.9, Offset(trail, 0.45, 0.45));
-        g.Line(Orange, 0.8, trail);
+        DrawRobot(g, -1, 8, 0.81);
+        var trail = Points(33, 23, 38, 24, 42, 28, 42, 34, 38, 38, 29, 38);
+        DrawWave(g, trail, Orange, 2.8);
+        g.Ellipse((26, 35, 32, 41), OrangeLight, Ink, 1.1);
     }
 
     static void DrawFloppy(IconCanvas g)

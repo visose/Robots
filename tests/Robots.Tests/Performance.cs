@@ -97,8 +97,8 @@ class Performance
 
     static void Report(string label, Func<RobotSystem> robotFactory, Func<RobotSystem, Program> programFactory, double expectedDuration)
     {
-        long parseMilliseconds = 0;
-        long programMilliseconds = 0;
+        double parseMilliseconds = 0;
+        double programMilliseconds = 0;
         Program? program = null;
 
         for (int i = 0; i < Iterations; i++)
@@ -106,25 +106,22 @@ class Performance
             var (robot, parseElapsed) = Measure(robotFactory);
             parseMilliseconds += parseElapsed;
 
-            (program, long programElapsed) = Measure(() => programFactory(robot));
+            (program, double programElapsed) = Measure(() => programFactory(robot));
             programMilliseconds += programElapsed;
         }
 
-        TestContext.Out.WriteLine($"{label} parse average: {Average(parseMilliseconds):0.###} ms");
-        TestContext.Out.WriteLine($"{label} program average: {Average(programMilliseconds):0.###} ms");
+        TestContext.Out.WriteLine($"{label} parse average: {parseMilliseconds / Iterations:0.###} ms");
+        TestContext.Out.WriteLine($"{label} program average: {programMilliseconds / Iterations:0.###} ms");
 
         Assert.That(program, Is.Not.Null);
         Assert.That(program!.Errors, Is.Empty);
         Assert.That(program.Duration, Is.EqualTo(expectedDuration).Within(DurationTolerance));
     }
 
-    static (T Result, long ElapsedMilliseconds) Measure<T>(Func<T> action)
+    static (T Result, double ElapsedMilliseconds) Measure<T>(Func<T> action)
     {
-        var watch = Stopwatch.StartNew();
+        long start = Stopwatch.GetTimestamp();
         var result = action();
-        watch.Stop();
-        return (result, watch.ElapsedMilliseconds);
+        return (result, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
     }
-
-    static double Average(long totalMilliseconds) => totalMilliseconds / (double)Iterations;
 }

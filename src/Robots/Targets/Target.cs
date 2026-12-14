@@ -13,7 +13,6 @@ public abstract class Target : IToolpath
         Command = command ?? Command.Default;
         External = external ?? [];
         ExternalCustom = externalCustom;
-        Targets = [this];
     }
 
     public static Target Default { get; } = new JointTarget([0, HalfPI, 0, 0, 0, 0]);
@@ -23,22 +22,15 @@ public abstract class Target : IToolpath
     public Speed Speed { get; init; }
     public Zone Zone { get; init; }
     public Command Command { get; init; }
-    public double[] External { get; init => field = ValidateExternal(value); }
+    public double[] External { get; init => field = CheckFinite(value, "external", i => $"External axis value {i} must be finite."); }
     public string[]? ExternalCustom { get; init; }
 
-    public IReadOnlyList<Target> Targets { get; }
+    public IReadOnlyList<Target> Targets => field ??= [this];
 
-    internal Target WithTool(Tool tool) =>
-        WithProperties(tool, Speed, Zone, Command, Frame, External, ExternalCustom);
-
-    internal Target WithFrame(Frame frame) =>
-        WithProperties(Tool, Speed, Zone, Command, frame, External, ExternalCustom);
-
-    internal Target WithSpeed(Speed speed) =>
-        WithProperties(Tool, speed, Zone, Command, Frame, External, ExternalCustom);
-
-    internal Target WithZone(Zone zone) =>
-        WithProperties(Tool, Speed, zone, Command, Frame, External, ExternalCustom);
+    internal Target WithAttributes(Tool tool, Frame frame, Speed speed, Zone zone) =>
+        tool == Tool && frame == Frame && speed == Speed && zone == Zone
+            ? this
+            : WithProperties(tool, speed, zone, Command, frame, External, ExternalCustom);
 
     public Target WithExternal(double[] external, string[]? externalCustom = null) =>
         WithProperties(Tool, Speed, Zone, Command, Frame, external, externalCustom);
@@ -47,13 +39,4 @@ public abstract class Target : IToolpath
         WithProperties(Tool, Speed, Zone, Command, Frame, External, externalCustom);
 
     protected abstract Target WithProperties(Tool tool, Speed speed, Zone zone, Command command, Frame frame, double[] external, string[]? externalCustom);
-
-    static double[] ValidateExternal(double[] external)
-    {
-        for (int i = 0; i < external.Length; i++)
-            _ = CheckFinite(external[i], nameof(external), $"External axis value {i} must be finite.");
-
-        return external;
-    }
-
 }

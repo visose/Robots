@@ -1,5 +1,4 @@
 ﻿using Rhino.Geometry;
-using static Robots.Util;
 
 namespace Robots;
 
@@ -17,56 +16,59 @@ public class SimulationPose(IReadOnlyList<KinematicSolution> kinematics, int ind
 
 class Simulation
 {
-    readonly Program _program;
-    readonly SystemTarget _firstTarget;
+    readonly RobotSystem _robotSystem;
+    readonly SystemTarget _lastTarget;
     readonly IReadOnlyList<MotionSegment> _segments;
     readonly double _duration;
     readonly double[][] _prevJoints;
     readonly Target[] _targets;
 
-    internal SimulationPose CurrentSimulationPose;
+    internal SimulationPose CurrentSimulationPose { get; }
 
-    public Simulation(Program program, SystemTarget firstTarget, IReadOnlyList<MotionSegment> segments)
+    public Simulation(Program program, SystemTarget firstTarget, SystemTarget lastTarget)
     {
-        _program = program;
-        _firstTarget = firstTarget;
-        _segments = segments;
+        _robotSystem = program.RobotSystem;
+        _lastTarget = lastTarget;
+        _segments = program.MotionSegments;
         _duration = program.Duration;
         _prevJoints = new double[firstTarget.ProgramTargets.Count][];
         _targets = new Target[firstTarget.ProgramTargets.Count];
 
-        var kinematics = _firstTarget.ProgramTargets.MapToList(t => t.Kinematics);
-        CurrentSimulationPose = new(kinematics, _firstTarget.Index);
+        var kinematics = firstTarget.ProgramTargets.Map(t => t.Kinematics);
+        CurrentSimulationPose = new(kinematics, firstTarget.Index);
     }
 
     public void Step(double time, bool isNormalized)
     {
-        if (isNormalized) time *= _program.Duration;
+        if (isNormalized)
+            time *= _duration;
+
         time = Math.Clamp(time, 0, _duration);
 
-        if (_segments.Count == 0)
+        // A final tool change can take effect without adding a timed segment.
+        if (time == _duration || _segments.Count == 0)
         {
-            SetCurrentPose(_firstTarget, time);
+            SetCurrentPose(_lastTarget, time);
             return;
         }
 
         var segment = _segments[FindSegmentIndex(time)];
 
-        if (time <= segment.Start.TotalTime + TimeTol)
+        if (time <= segment.Start.TotalTime + SnapTolerance(segment))
         {
             SetCurrentPose(segment.Start, time);
             return;
         }
 
-        if (time >= segment.End.TotalTime - TimeTol)
+        if (time >= segment.End.TotalTime - SnapTolerance(segment))
         {
             SetCurrentPose(segment.CheckedSamples?[^1] ?? segment.End, time);
             return;
         }
 
         _ = segment.PreviousSample(time).JointSets(_prevJoints);
-        _ = segment.Lerp(_program.RobotSystem, time, _targets);
-        CurrentSimulationPose.Kinematics = _program.RobotSystem.Kinematics(_targets, _prevJoints);
+        _ = segment.Lerp(_robotSystem, time, _targets);
+        CurrentSimulationPose.Kinematics = _robotSystem.Kinematics(_targets, _prevJoints);
         CurrentSimulationPose.TargetIndex = segment.TargetIndex;
         CurrentSimulationPose.CurrentTime = time;
     }
@@ -80,18 +82,25 @@ class Simulation
         {
             int mid = min + ((max - min) / 2);
 
-            if (_segments[mid].End.TotalTime >= time - TimeTol)
+            if (_segments[mid].End.TotalTime >= time)
                 max = mid;
             else
                 min = mid + 1;
         }
 
+        if (min > 0 && _segments[min - 1].End.TotalTime >= time - SnapTolerance(_segments[min]))
+            return min - 1;
+
         return min;
     }
 
+    // Preserve boundary snapping unless the two snap intervals cover the entire segment.
+    static double SnapTolerance(MotionSegment segment) =>
+        segment.End.TotalTime - segment.Start.TotalTime > 2 * Util.TimeTol ? Util.TimeTol : 0;
+
     void SetCurrentPose(SystemTarget systemTarget, double time)
     {
-        CurrentSimulationPose.Kinematics = systemTarget.ProgramTargets.MapToList(t => t.Kinematics);
+        CurrentSimulationPose.Kinematics = systemTarget.ProgramTargets.Map(t => t.Kinematics);
         CurrentSimulationPose.TargetIndex = systemTarget.Index;
         CurrentSimulationPose.CurrentTime = time;
     }

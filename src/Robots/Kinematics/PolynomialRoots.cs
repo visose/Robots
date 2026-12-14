@@ -185,7 +185,12 @@ static class PolynomialRoots
         double leftValue,
         double rightValue)
     {
-        for (int iteration = 0; iteration < 64; iteration++)
+        if (polynomial[0] == 0 && left < 0 && right > 0)
+            return 0;
+
+        // Near zero, a fixed number of halvings can leave the entire root unresolved.
+        // Each step shrinks the bracket until there is no distinct midpoint.
+        while (true)
         {
             double midpoint = left + (right - left) * 0.5;
 

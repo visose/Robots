@@ -1,13 +1,13 @@
-﻿using NUnit.Framework;
+﻿using System.Xml.Linq;
+using NUnit.Framework;
 using Rhino.Geometry;
+using static Robots.Tests.KinematicsChecks;
 
 namespace Robots.Tests;
 
 class FixedRedundancyKinematicsTests
 {
     const double AngleTolerance = 2e-5;
-    const double PositionTolerance = 1e-5;
-    const double OrientationTolerance = 1e-8;
 
     [Test]
     public void SolverSelectionUsesGeometry()
@@ -77,7 +77,7 @@ class FixedRedundancyKinematicsTests
         double[] joints = [0.25, -0.65, robot.Joints[2].Range.Mid, -1.35, 0.8, 1.1, -0.55];
         var plane = robot.Kinematics(new JointTarget(joints)).Planes[^1];
         CartesianTarget target = new(plane, motion: Motions.Linear);
-        Program program = new("P", system, [TestRobots.Toolpath(target)], stepSize: 1000);
+        Program program = new("P", system, [target], stepSize: 1000);
 
         Assert.Multiple(() =>
         {
@@ -133,7 +133,7 @@ class FixedRedundancyKinematicsTests
         {
             Assert.That(selected.Errors, Is.Empty);
             Assert.That(nearest, Is.Not.Null);
-            Assert.That(SameAngles(selected.Joints, nearest!), Is.True, "Nearest branch was not selected.");
+            Assert.That(SameAngles(selected.Joints, nearest!, AngleTolerance), Is.True, "Nearest branch was not selected.");
         });
 
         double[] next = [.. selected.Joints];
@@ -144,7 +144,7 @@ class FixedRedundancyKinematicsTests
         Assert.Multiple(() =>
         {
             Assert.That(continued.Errors, Is.Empty);
-            Assert.That(SameAngles(continued.Joints, next), Is.True);
+            Assert.That(SameAngles(continued.Joints, next, AngleTolerance), Is.True);
             Assert.That(MaximumDifference(continued.Joints, selected.Joints), Is.LessThan(0.1));
         });
     }
@@ -300,7 +300,7 @@ class FixedRedundancyKinematicsTests
             Assert.Multiple(() =>
             {
                 Assert.That(selected.Errors, Does.Contain("Target near singularity."), name);
-                Assert.That(SameAngles(selected.Joints, joints), Is.True, $"{name}: previous branch");
+                Assert.That(SameAngles(selected.Joints, joints, AngleTolerance), Is.True, $"{name}: previous branch");
             });
         }
     }
@@ -406,7 +406,7 @@ class FixedRedundancyKinematicsTests
             Assert.That(errors, Is.Empty, message);
             Assert.That(solutions, Is.Not.Empty, message);
             Assert.That(
-                solutions.Any(solution => SameAngles(solution, joints)),
+                solutions.Any(solution => SameAngles(solution, joints, AngleTolerance)),
                 Is.True,
                 $"{message}: original branch was not recovered.");
         });
@@ -425,19 +425,10 @@ class FixedRedundancyKinematicsTests
         {
             var solution = solutions[solutionIndex];
             var actual = Forward(robot, solution);
-            var (positionError, orientationError) = PoseError(target, actual);
 
             Assert.Multiple(() =>
             {
-                Assert.That(
-                    positionError,
-                    Is.LessThan(PositionTolerance),
-                    $"{message}, branch {solutionIndex}: position");
-
-                Assert.That(
-                    orientationError,
-                    Is.LessThan(OrientationTolerance),
-                    $"{message}, branch {solutionIndex}: orientation");
+                AssertPose(target, actual, $"{message}, branch {solutionIndex}");
 
                 Assert.That(
                     Math.Abs(Math.IEEERemainder(solution[2] - redundant, 2 * Math.PI)),
@@ -547,53 +538,6 @@ class FixedRedundancyKinematicsTests
         return new(plane, motion: Motions.Joint, external: external);
     }
 
-    static (double Position, double Orientation) PoseError(
-        Transform expected,
-        Transform actual)
-    {
-        double dx = actual.M03 - expected.M03;
-        double dy = actual.M13 - expected.M13;
-        double dz = actual.M23 - expected.M23;
-        double position = Math.Sqrt(dx * dx + dy * dy + dz * dz);
-        double orientation = 0;
-
-        for (int row = 0; row < 3; row++)
-        {
-            for (int column = 0; column < 3; column++)
-            {
-                orientation = Math.Max(
-                    orientation,
-                    Math.Abs(actual[row, column] - expected[row, column]));
-            }
-        }
-
-        return (position, orientation);
-    }
-
-    static bool SameAngles(double[] first, double[] second, double tolerance = AngleTolerance)
-    {
-        for (int i = 0; i < first.Length; i++)
-        {
-            if (Math.Abs(Math.IEEERemainder(first[i] - second[i], 2 * Math.PI)) > tolerance)
-                return false;
-        }
-
-        return true;
-    }
-
-    static double SquaredDifference(double[] first, double[] second)
-    {
-        double difference = 0;
-
-        for (int i = 0; i < first.Length; i++)
-        {
-            double jointDifference = first[i] - second[i];
-            difference += jointDifference * jointDifference;
-        }
-
-        return difference;
-    }
-
     static double MaximumDifference(double[] first, double[] second)
     {
         double difference = 0;
@@ -607,30 +551,16 @@ class FixedRedundancyKinematicsTests
     static FixedRedundancyKinematics GetSolver(RobotArm robot) =>
         (FixedRedundancyKinematics)robot.Solver;
 
-    static RobotArm GetRobot() => ((SingleGroupSystem)TestRobots.FrankaPanda()).Robot;
+    static RobotArm GetRobot() => TestRobots.FrankaPanda().GetRobot(0);
 
     static RobotArm CreateRobot(string model, double terminalOffset, double? startTheta = null)
     {
-        string startThetaAttribute = startTheta is null ? "" : $" θ=\"{startTheta}\"";
-        var xml = $"""
-            <RobotSystem name="FixedRedundancyTest" manufacturer="FrankaEmika">
-              <Mechanisms>
-                <RobotArm model="{model}" manufacturer="FrankaEmika" payload="3">
-                  <Base x="0" y="0" z="0" q1="1" q2="0" q3="0" q4="0"/>
-                  <Joints>
-                    <Revolute number="1" a="0" d="333" minrange="-166" maxrange="166" maxspeed="150"{startThetaAttribute}/>
-                    <Revolute number="2" a="0" d="0" minrange="-101" maxrange="101" maxspeed="150"/>
-                    <Revolute number="3" a="0" d="316" minrange="-166" maxrange="166" maxspeed="150"/>
-                    <Revolute number="4" a="82.5" d="0" minrange="-176" maxrange="-4" maxspeed="150"/>
-                    <Revolute number="5" a="-82.5" d="384" minrange="-166" maxrange="166" maxspeed="180"/>
-                    <Revolute number="6" a="0" d="0" minrange="-1" maxrange="215" maxspeed="180"/>
-                    <Revolute number="7" a="{terminalOffset}" d="107" minrange="-166" maxrange="166" maxspeed="180"/>
-                  </Joints>
-                </RobotArm>
-              </Mechanisms>
-            </RobotSystem>
-            """;
-
-        return ((SingleGroupSystem)FileIO.ParseRobotSystem(xml, Plane.WorldXY)).Robot;
+        var xml = XElement.Parse(TestRobots.FrankaPandaXml);
+        var arm = xml.Descendants("RobotArm").Single();
+        arm.SetAttributeValue("model", model);
+        var joints = arm.Descendants("Revolute").ToArray();
+        joints[0].SetAttributeValue("θ", startTheta);
+        joints[^1].SetAttributeValue("a", terminalOffset);
+        return FileIO.ParseRobotSystem(xml.ToString(), Plane.WorldXY).GetRobot(0);
     }
 }

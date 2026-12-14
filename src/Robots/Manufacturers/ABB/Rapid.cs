@@ -11,13 +11,22 @@ class RapidPostProcessor : IPostProcessor
 
     public void Save(IProgram program, string folder) => RapidProgramFile.Save(program, folder);
 
-    public List<List<List<string>>> GetCode(RobotSystem system, Program program)
+    public void Validate(Program program, IReadOnlyList<ProgramTarget> targets)
     {
-        if (system is not SystemAbb abb)
-            throw new ArgumentException("The RAPID post processor requires an ABB robot system.", nameof(system));
+        PostProcessorUtil.RejectProcessMotions(program, targets);
 
-        return new PostInstance(abb, program).Code;
+        foreach (var group in RequireSystem(program.RobotSystem).MechanicalGroups)
+        {
+            if (group.RobotJointCount != 6 || group.ExternalJointCount > 6)
+                program.AddError("RAPID requires six robot joints and supports at most six external axes per group.", robotGroup: group.Index);
+        }
     }
+
+    public List<List<List<string>>> GetCode(RobotSystem system, Program program) =>
+        new PostInstance(RequireSystem(system), program).Code;
+
+    static SystemAbb RequireSystem(RobotSystem system) =>
+        system as SystemAbb ?? throw new ArgumentException("The RAPID post processor requires an ABB robot system.", nameof(system));
 
     class PostInstance
     {
@@ -141,14 +150,13 @@ class RapidPostProcessor : IPostProcessor
                 var target = programTarget.Target;
                 var zone = (target.Zone.IsFlyBy ? target.Zone.Name : "fine").NotNull("Zone name cannot be null.");
                 var id = _system.MechanicalGroups.Count > 1 ? $@"\ID:={programTarget.Index}" : "";
-                var external = RapidFormatting.ExternalTargetValue(mechGroup, target, useDefaultExternalVariable: true);
+                var external = RapidFormatting.ExternalTargetValue(mechGroup, target);
 
                 AddTargetCommands(code, programTarget, runBefore: true);
 
-                if (programTarget.IsJointTarget)
+                if (target is JointTarget jointTarget)
                 {
-                    var jointTarget = (JointTarget)target;
-                    var targetValue = RapidFormatting.JointTargetValue(_system, jointTarget, group, useDefaultExternalVariable: true);
+                    var targetValue = RapidFormatting.JointTargetValue(mechGroup, jointTarget, external);
                     code.Add($"MoveAbsJ {targetValue}{id},{target.Speed.Name},{zone},{target.Tool.Name};");
                 }
                 else
@@ -354,12 +362,13 @@ public static class RapidProgramFile
         if (program.RobotSystem is not SystemAbb system)
             throw new ArgumentException("RAPID programs require an ABB robot system.", nameof(program));
 
-        var programCode = ProgramFile.RequireCode(program);
+        bool multiProgram = program.MultiFileIndices.Count > 1;
+        int files = multiProgram ? program.MultiFileIndices.Count + 1 : 2;
+        var programCode = ProgramFile.RequireCode(program, system.RobotCount, files);
         string extension = ModuleExtension(system);
         var encoding = IsOmniCore(system) ? new UTF8Encoding(false) : Encoding.GetEncoding("ISO-8859-1");
         var pgfEncoding = Encoding.GetEncoding("ISO-8859-1");
         string programDir = ProgramFile.CreateDirectory(folder, program.Name);
-        bool multiProgram = program.MultiFileIndices.Count > 1;
 
         for (int i = 0; i < programCode.Count; i++)
         {
@@ -395,37 +404,20 @@ public static class RapidProgramFile
 
 static class RapidFormatting
 {
-    const string DefaultExternal = "[9E9,9E9,9E9,9E9,9E9,9E9]";
-
-    public static string JointTargetValue(
-        RobotSystem robotSystem,
-        JointTarget target,
-        int group,
-        bool useDefaultExternalVariable)
+    public static string JointTargetValue(MechanicalGroup mechanicalGroup, JointTarget target, string external)
     {
-        if (robotSystem is not SystemAbb system)
-            throw new ArgumentException("RAPID joint targets require an ABB robot system.", nameof(robotSystem));
+        Span<double> joints = stackalloc double[6];
 
-        ArgumentOutOfRangeException.ThrowIfNegative(group);
-        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(group, system.MechanicalGroups.Count);
+        for (int i = 0; i < joints.Length; i++)
+            joints[i] = mechanicalGroup.RadianToDegree(target.Joints[i], i);
 
-        if (system.ValidateTargetAxes(group, target) is string error)
-            throw new ArgumentException($"{error}.", nameof(target));
-
-        var mechanicalGroup = system.MechanicalGroups[group];
-        double[] joints = target.Joints.Map(mechanicalGroup.RadianToDegree);
-        string jointValues = $"[{joints[0]:0.####},{joints[1]:0.####},{joints[2]:0.####},{joints[3]:0.####},{joints[4]:0.####},{joints[5]:0.####}]";
-        string external = ExternalTargetValue(mechanicalGroup, target, useDefaultExternalVariable);
-        return $"[{jointValues},{external}]";
+        return $"[[{joints[0]:0.####},{joints[1]:0.####},{joints[2]:0.####},{joints[3]:0.####},{joints[4]:0.####},{joints[5]:0.####}],{external}]";
     }
 
-    public static string ExternalTargetValue(
-        MechanicalGroup mechanicalGroup,
-        Target target,
-        bool useDefaultExternalVariable)
+    public static string ExternalTargetValue(MechanicalGroup mechanicalGroup, Target target)
     {
         if (mechanicalGroup.Externals.Length == 0)
-            return useDefaultExternalVariable ? "extj" : DefaultExternal;
+            return "extj";
 
         double[] values = mechanicalGroup.RadiansToDegreesExternal(target);
         var externals = new string[6];

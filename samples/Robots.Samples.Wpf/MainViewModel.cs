@@ -3,14 +3,19 @@ using System.Runtime.CompilerServices;
 using System.Windows.Media;
 using HelixToolkit.Wpf.SharpDX;
 using HelixToolkit.Wpf.SharpDX.Controls;
-using SharpDX;
 
 namespace Robots.Samples.Wpf;
 
 class MainViewModel : INotifyPropertyChanged, IDisposable
 {
-    Program? _program;
     readonly CompositionTargetEx _timer = new();
+    Program? _program;
+    HelixMeshPoser? _poser;
+    TimeSpan? _lastFrame;
+    bool _backwards;
+    bool _disposed;
+
+    public bool CanPlay => _program?.Duration > 0;
 
     public ObservableElement3DCollection RobotModels { get; } = [];
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -51,69 +56,65 @@ class MainViewModel : INotifyPropertyChanged, IDisposable
                 return;
 
             field = value;
-            OnPropertyChanged();
+            _lastFrame = null;
 
             if (value)
-            {
                 _timer.Rendering += Update;
-            }
             else
-            {
                 _timer.Rendering -= Update;
-            }
+
+            OnPropertyChanged();
         }
     }
 
     public async Task Init()
     {
-        // robot material
-        PBRMaterial material = new()
+        Log = "Loading Bartlett library...";
+
+        try
         {
-            AlbedoColor = new Color4(0.8f, 0.4f, 0.05f, 1f),
-            MetallicFactor = 0.2,
-            ReflectanceFactor = 0.8,
-            RenderEnvironmentMap = false,
-            AmbientOcclusionFactor = 1
-        };
+            var program = await Task.Run(TestProgram.Create);
 
-        // robot program
-        var programTask = TestProgram.Create();
-        CancellationTokenSource cancel = new();
-        _ = Spinner(cancel);
-        _program = await programTask;
-        cancel.Cancel();
+            if (_disposed)
+                return;
 
-        _program.MeshPoser = new HelixMeshPoser(_program.RobotSystem, material, RobotModels);
+            if (program.Errors.Count > 0)
+            {
+                Log = string.Join(" ", program.Errors);
+                return;
+            }
 
-        Log = _program.Errors.Count == 0
-            ? _program.RobotSystem.Name
-            : string.Join(" ", _program.Errors);
-
-        IsPlaying = true;
-    }
-
-    async Task Spinner(CancellationTokenSource cancel)
-    {
-        using PeriodicTimer timer = new(TimeSpan.FromMilliseconds(250));
-        string text = "Downloading Bartlett library";
-
-        while (await timer.WaitForNextTickAsync(cancel.Token))
-            Log = text += ".";
+            _poser = new(program.RobotSystem, RobotModels);
+            program.MeshPoser = _poser;
+            program.Animate(Time / 100);
+            _program = program;
+            Log = program.RobotSystem.Name;
+            OnPropertyChanged(nameof(CanPlay));
+            IsPlaying = CanPlay;
+        }
+        catch (Exception e)
+        {
+            if (!_disposed)
+                Log = e.Message;
+        }
     }
 
     void Update(object? sender, RenderingEventArgs args)
     {
-        if (_program is null)
+        if (!IsPlaying || _program is not { Duration: > 0 })
             return;
 
-        var t = args.RenderingTime.TotalSeconds / _program.Duration;
-        Time = PingPong(t) * 100;
-    }
+        var previous = _lastFrame;
+        _lastFrame = args.RenderingTime;
 
-    static double PingPong(double t)
-    {
-        t = Math.Clamp(t - Math.Floor(t / 2) * 2, 0.0, 2);
-        return 1 - Math.Abs(t - 1);
+        if (previous is null)
+            return;
+
+        double elapsed = (args.RenderingTime - previous.Value).TotalSeconds;
+        double phase = _backwards ? 2 - Time / 100 : Time / 100;
+        phase = (phase + elapsed / _program.Duration) % 2;
+        _backwards = phase >= 1;
+        Time = (_backwards ? 2 - phase : phase) * 100;
     }
 
     void OnPropertyChanged([CallerMemberName] string property = "")
@@ -123,8 +124,14 @@ class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public void Dispose()
     {
-        _timer.Rendering -= Update;
+        if (_disposed)
+            return;
+
+        _disposed = true;
+        IsPlaying = false;
         _timer.Dispose();
+        _poser?.Dispose();
+        _program = null;
         GC.SuppressFinalize(this);
     }
 }

@@ -23,6 +23,72 @@ public class ProgramTests
         });
     }
 
+    [TestCase(61.95, "00:01:01")]
+    [TestCase(90061.75, "25:01:01")]
+    [TestCase(2147483648, "596523:14:08")]
+    public void ProgramDescriptionShowsTotalHours(double seconds, string expected)
+    {
+        JointTarget end = new([0.5, 0, 0, 0, 0, 0], speed: new(time: seconds));
+        Program program = new("Timed", TestRobots.AbbIrb120(), [TestRobots.Toolpath(Target.Default, end)]);
+
+        Assert.That(program.Duration, Is.EqualTo(seconds));
+        Assert.That(program.ToString(), Does.Contain(expected));
+    }
+
+    [Test]
+    public void DuplicateFileIndicesAreNotReportedAsOutOfRange()
+    {
+        var robot = TestRobots.AbbIrb120();
+        Program program = new("Files", robot, [TestRobots.Toolpath(Target.Default, Target.Default)], multiFileIndices: [1, 1]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(program.Errors, Is.Empty);
+            Assert.That(program.MultiFileIndices, Is.EqualTo((int[])[0, 1]));
+            Assert.That(program.Warnings, Has.None.Contains("outside the target range"));
+        });
+    }
+
+    [Test]
+    public void TrailRejectsInvalidGroupOrLengthAtConstruction()
+    {
+        var program = TestRobots.AbbSampleProgram();
+        Assert.Multiple(() =>
+        {
+            Assert.That(() => new SimpleTrail(program, 500, -1), Throws.TypeOf<ArgumentOutOfRangeException>());
+            Assert.That(() => new SimpleTrail(program, 500, 1), Throws.TypeOf<ArgumentOutOfRangeException>());
+            Assert.That(() => new SimpleTrail(program, -1), Throws.TypeOf<ArgumentOutOfRangeException>());
+            Assert.That(() => new SimpleTrail(program, double.NaN), Throws.ArgumentException);
+        });
+    }
+
+    [Test]
+    public void TrailHandlesPausesShorteningAndRewind()
+    {
+        var program = TestRobots.AbbSampleProgram();
+        SimpleTrail trail = new(program, 500);
+
+        foreach (double time in new[] { 0, 0.5, 0.95, 0.975, 1 })
+        {
+            program.Animate(time);
+            trail.Update();
+        }
+
+        trail.Update();
+        Assert.That(trail.Polyline, Has.Count.EqualTo(5));
+        var tail = trail.Polyline.TakeLast(3).ToArray();
+        trail.Length = 25;
+        trail.Update();
+        Assert.That(trail.Polyline, Is.EqualTo(tail));
+        program.Animate(0.5);
+        trail.Update();
+        Assert.That(trail.Polyline, Has.Count.EqualTo(1));
+        trail.Length = 0;
+        program.Animate(1);
+        trail.Update();
+        Assert.That(trail.Polyline, Is.EqualTo(new[] { program.CurrentSimulationPose.GetLastPlane(0).Origin }));
+    }
+
     [Test]
     public void ProgramReportsEmptyToolpaths()
     {
@@ -38,10 +104,7 @@ public class ProgramTests
     [Test]
     public void ProgramReportsMismatchedToolpathCounts()
     {
-        Program program = new(
-            "P",
-            TestRobots.AbbTwoGroupWithCustomExternal(),
-            [TestRobots.Toolpath(new JointTarget(new double[6]))]);
+        Program program = new("P", TestRobots.AbbTwoGroupWithCustomExternal(), [new JointTarget(new double[6])]);
 
         Assert.That(program.Errors, Has.One.EqualTo("You supplied 1 toolpath(s), this robot system requires 2 toolpath(s)."));
     }
@@ -63,24 +126,50 @@ public class ProgramTests
         const string name = "ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEF";
         JointTarget target = new(new double[6]);
 
-        Program program = new(name, TestRobots.UR10(), [TestRobots.Toolpath(target)]);
+        Program program = new(name, TestRobots.UR10(), [target]);
 
         Assert.That(program.Errors, Is.Empty);
     }
 
-    [Test]
-    public void ProgramReportsInvalidFrameCoupling()
+    [TestCase(0, 1, "a nonexistent mechanical group")]
+    [TestCase(0, 0, "a nonexistent mechanism")]
+    [TestCase(0, -1, "no mechanical group")]
+    [TestCase(-1, 0, "the robot to itself")]
+    public void ProgramAndKinematicsRejectInvalidFrameCoupling(int mechanism, int group, string message)
     {
-        Frame frame = new(Plane.WorldXY, coupledMechanism: 0, coupledMechanicalGroup: 1);
+        var robot = TestRobots.AbbIrb120();
+        Frame frame = new(Plane.WorldXY, mechanism, group);
         JointTarget target = new(new double[6], frame: frame);
 
-        Program program = new("P", TestRobots.AbbIrb120(), [TestRobots.Toolpath(target)]);
+        Program program = new("P", robot, [target]);
 
         Assert.Multiple(() =>
         {
             Assert.That(program.Code, Is.Null);
-            Assert.That(program.Errors, Has.One.Contains("is set to couple a nonexistent mechanical group."));
+            Assert.That(program.Errors, Has.One.Contains(message));
+            Assert.That(() => robot.Kinematics([target]), Throws.ArgumentException.With.Message.Contains(message));
         });
+    }
+
+    [Test]
+    public void ProgramReportsCircularCouplingBeforePlanning()
+    {
+        var robot = TestRobots.AbbThreeGroup();
+        JointTarget[] targets = [CoupledTo(2), CoupledTo(0), CoupledTo(1)];
+
+        Program program = new("P", robot, targets);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(program.Code, Is.Null);
+            Assert.That(program.Errors, Has.Some.Contains("Circular frame coupling"));
+            Assert.That(() => robot.Kinematics(targets), Throws.ArgumentException.With.Message.Contains("Circular frame coupling"));
+        });
+
+        static JointTarget CoupledTo(int group)
+        {
+            return new(new double[6], frame: new(Plane.WorldXY, coupledMechanicalGroup: group));
+        }
     }
 
     [Test]
@@ -110,16 +199,7 @@ public class ProgramTests
         JointTarget third = new([0, 0, 0, 0, 0, 0]);
 
         Program program = new("P", TestRobots.AbbIrb120(), [TestRobots.Toolpath(first, second, third)]);
-        var warnings = program.Warnings.Where(warning => warning.Contains("Position and orientation do not change")).ToArray();
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(program.Errors, Is.Empty);
-            Assert.That(warnings, Has.Length.EqualTo(1));
-            Assert.That(warnings[0], Does.Contain("2 targets"));
-            Assert.That(warnings[0], Does.Contain("First affected is Target 1."));
-            Assert.That(warnings[0], Does.Not.StartWith("Target "));
-        });
+        AssertAggregatedWarning(program, "Position and orientation do not change", "2 targets");
     }
 
     [Test]
@@ -201,7 +281,7 @@ public class ProgramTests
         Tool tool = new(Plane.WorldXY, null!, useController: true, number: number);
         Frame frame = new(Plane.WorldXY, useController: true, number: number);
         Program program = new("References", TestRobots.PostProcessorRobot(manufacturer, 6),
-            [TestRobots.Toolpath(new JointTarget(new double[6], tool: tool, frame: frame))]);
+            [new JointTarget(new double[6], tool: tool, frame: frame)]);
 
         Assert.Multiple(() =>
         {
@@ -245,7 +325,7 @@ public class ProgramTests
         Tool tool = new(Plane.WorldXY, null!, number: 7);
         Frame frame = new(Plane.WorldXY, number: 3);
         Program program = new("References", TestRobots.PostProcessorRobot(manufacturer, 6),
-            [TestRobots.Toolpath(new JointTarget(new double[6], tool: tool, frame: frame))]);
+            [new JointTarget(new double[6], tool: tool, frame: frame)]);
         string code = TestRobots.FlattenCode(program);
 
         Assert.That(program.Errors, Is.Empty);
@@ -284,18 +364,9 @@ public class ProgramTests
         CartesianTarget end = new(endPlane, motion: Motions.Linear, speed: speed);
 
         Program program = new("P", robot, [TestRobots.Toolpath(start, first, second, end)], stepSize: 50);
-        var warnings = program.Warnings.Where(warning => warning.Contains("commands on fly-by targets")).ToArray();
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(program.Errors, Is.Empty);
-            Assert.That(program.Targets[1].ProgramTargets[0].Target.Zone.IsFlyBy, Is.True);
-            Assert.That(program.Targets[2].ProgramTargets[0].Target.Zone.IsFlyBy, Is.True);
-            Assert.That(warnings, Has.Length.EqualTo(1));
-            Assert.That(warnings[0], Does.Contain("2 targets"));
-            Assert.That(warnings[0], Does.Contain("First affected is Target 1."));
-            Assert.That(warnings[0], Does.Not.StartWith("Target "));
-        });
+        AssertAggregatedWarning(program, "commands on fly-by targets", "2 targets");
+        Assert.That(program.Targets[1].ProgramTargets[0].Target.Zone.IsFlyBy, Is.True);
+        Assert.That(program.Targets[2].ProgramTargets[0].Target.Zone.IsFlyBy, Is.True);
     }
 
     [Test]
@@ -354,16 +425,7 @@ public class ProgramTests
     public void OversizedFlyByZoneAddsWarning()
     {
         var program = CreateLinearCornerProgram(cornerZone: new(200));
-        var warnings = program.Warnings.Where(warning => warning.Contains("fly-by zone segment")).ToArray();
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(program.Errors, Is.Empty);
-            Assert.That(warnings, Has.Length.EqualTo(1));
-            Assert.That(warnings[0], Does.Contain("2 fly-by zone segments"));
-            Assert.That(warnings[0], Does.Contain("First affected is Target 1."));
-            Assert.That(warnings[0], Does.Not.StartWith("Target "));
-        });
+        AssertAggregatedWarning(program, "fly-by zone segment", "2 fly-by zone segments");
     }
 
     [Test]
@@ -380,7 +442,7 @@ public class ProgramTests
     public void ProgramRejectsCustomExternalAxesWithoutExternalMechanism()
     {
         JointTarget target = new([0, 0, 0, 0, 0, 0], externalCustom: ExternalAxes.Custom("E1"));
-        Program program = new("P", TestRobots.AbbIrb120(), [TestRobots.Toolpath(target)]);
+        Program program = new("P", TestRobots.AbbIrb120(), [target]);
 
         Assert.That(program.Errors, Has.One.EqualTo("Target 0: Custom external axis values supplied, but the robot does not have external axes."));
     }
@@ -389,9 +451,16 @@ public class ProgramTests
     public void ProgramRejectsTooManyCustomExternalAxes()
     {
         JointTarget target = new([0, 0, 0, 0, 0, 0], external: [0], externalCustom: ExternalAxes.Custom("E1", "E2"));
-        Program program = new("P", TestRobots.AbbIrb120WithCustomExternal(), [TestRobots.Toolpath(target)]);
+        Program program = new("P", TestRobots.AbbIrb120WithCustomExternal(), [target]);
 
         Assert.That(program.Errors, Has.One.EqualTo("Target 0: 2 custom external axis value(s) supplied, but at most 1 are supported."));
+    }
+
+    static void AssertAggregatedWarning(Program program, string message, string count)
+    {
+        Assert.That(program.Errors, Is.Empty);
+        var warning = program.Warnings.Single(w => w.Contains(message));
+        Assert.That(warning, Does.Contain(count).And.Contain("First affected is Target 1.").And.Not.StartWith("Target "));
     }
 
     static IEnumerable<TestCaseData> SamplePrograms()

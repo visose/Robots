@@ -11,6 +11,12 @@ public abstract class RobotArm : Mechanism
 
     protected override void SetStartPlanes()
     {
+        if (Solver is ConfigurationKinematics && Joints.Length != 6)
+            throw new ArgumentException($"The solver for '{Model}' requires six joints.");
+
+        if (Solver.RedundantJointIndex >= Joints.Length)
+            throw new ArgumentException($"The redundant joint for '{Model}' is outside its joint array.");
+
         var thetas = Joints.Map(j => j.Theta);
         JointTarget startPose = new(thetas);
         var kinematics = Kinematics(startPose);

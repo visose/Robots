@@ -20,37 +20,51 @@ public class RemoteUR : IRemote
         get;
         set
         {
-            if (value is null)
-            {
-                field = null;
-                _backend = null;
+            if (value == field)
                 return;
-            }
+
+            field = null;
+            _backend = null;
+
+            if (string.IsNullOrWhiteSpace(value))
+                return;
+
+            _backend = User.Parse(value) switch
+            {
+                { } user => new RemoteURFtp(user, AddLog),
+                null when Uri.CheckHostName(value) != UriHostNameType.Unknown => new RemoteURSecondaryClient(value, AddLog),
+                _ => throw new ArgumentException("Invalid UR controller address.", nameof(value))
+            };
 
             field = value;
-            try
-            {
-                User user = new(value);
-                _backend = new RemoteURFtp(user, AddLog);
-            }
-            catch (UriFormatException)
-            {
-                _backend = new RemoteURSecondaryClient(value, AddLog);
-            }
         }
     }
 
     public List<string> Log { get; } = [];
 
-    public void Pause() => GetBackend().Pause();
+    public void Pause() => Execute(backend => backend.Pause());
 
-    public void Play() => GetBackend().Play();
+    public void Play() => Execute(backend => backend.Play());
 
-    public void Upload(IProgram program) => GetBackend().Upload(program);
+    public void Upload(IProgram program) => Execute(backend => backend.Upload(program));
 
-    public void Send(string message) => GetBackend().Send(message);
+    public void Send(string message) => Execute(backend => backend.Send(message));
 
-    IRemoteURBackend GetBackend() => _backend ?? throw new InvalidOperationException("IP is not set.");
+    void Execute(Action<IRemoteURBackend> action)
+    {
+        var backend = _backend ?? throw new InvalidOperationException("IP is not set.");
+
+        try
+        {
+            action(backend);
+        }
+        catch (Exception exception)
+        {
+            // Stop a combined upload/play request if the transfer or program load failed.
+            AddLog($"Error: {exception.Message}");
+            throw;
+        }
+    }
 
     void AddLog(string text)
     {
@@ -60,91 +74,59 @@ public class RemoteUR : IRemote
 
 class RemoteURFtp(User user, Action<string> log) : IRemoteURBackend
 {
-    const int _dashboardPort = 29999;
-    readonly Action<string> _log = log;
-    readonly User _user = user;
+    const int DashboardPort = 29999;
 
     public void Upload(IProgram program)
     {
-        try
-        {
-            UploadFtp(program);
-        }
-        catch (Exception e)
-        {
-            AddLog($"Error: FTP - {e}");
-            return;
-        }
+        var urp = UrProgramFile.CreateUrp(program);
+        string fileName = $"{program.Name}.urp";
+        Ftp.Upload(Encoding.ASCII.GetBytes(urp), fileName, user);
 
-        Send($"load {_user.ProgramsDir}/{program.Name}.urp");
+        string path = $"{user.ProgramsDir}/{fileName}";
+        var response = Request($"load {path}");
+        CheckLoaded(response, path);
     }
 
     public void Pause() => Send("pause");
     public void Play() => Send("play");
+    public void Send(string message) => _ = Request(message);
 
-    public void Send(string message)
+    string Request(string message)
     {
-        try
-        {
-            SendPrivate(message);
-        }
-        catch (Exception e)
-        {
-            AddLog($"Error: {e.Message}");
-        }
-    }
-
-    void SendPrivate(string message)
-    {
-        using TcpClient client = new();
-        client.Connect(_user.IP, _dashboardPort);
-
+        using TcpClient client = new() { ReceiveTimeout = 30000, SendTimeout = 5000 };
+        client.Connect(user.IP, DashboardPort);
         using var stream = client.GetStream();
-        _ = GetMessage(stream);
-
-        byte[] sendBuffer = Encoding.ASCII.GetBytes(message + '\n');
-        stream.Write(sendBuffer, 0, sendBuffer.Length);
-
-        string second = GetMessage(stream);
-        AddLog($"Received: {second}");
-
-        static string GetMessage(NetworkStream stream)
-        {
-            byte[] receiveBuffer = new byte[1024];
-            int bytesReceived = stream.Read(receiveBuffer, 0, receiveBuffer.Length);
-            string data = Encoding.UTF8.GetString(receiveBuffer, 0, bytesReceived);
-            return data;
-        }
+        string response = Exchange(stream, message);
+        log($"Received: {response}");
+        return response;
     }
 
-    void UploadFtp(IProgram program)
+    internal static string Exchange(Stream stream, string message)
     {
-        var urp = UrProgramFile.CreateUrp(program);
-        var bytes = Encoding.ASCII.GetBytes(urp);
-        string fileName = $"{program.Name}.urp";
-
-        Ftp.Upload(bytes, fileName, _user);
+        using StreamReader reader = new(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+        _ = reader.ReadLine() ?? throw new EndOfStreamException("Missing dashboard greeting.");
+        var bytes = Encoding.ASCII.GetBytes(message + '\n');
+        stream.Write(bytes, 0, bytes.Length);
+        return reader.ReadLine() ?? throw new EndOfStreamException("Missing dashboard response.");
     }
 
-    void AddLog(string message) => _log(message);
+    internal static void CheckLoaded(string response, string path)
+    {
+        const string prefix = "Loading program: ";
+
+        if (response != prefix + path && response != prefix + Path.GetFileName(path))
+            throw new InvalidOperationException($"The controller did not confirm loading '{path}'. Response: {response}");
+    }
 }
 
 class RemoteURSecondaryClient(string ip, Action<string> log) : IRemoteURBackend
 {
-    const int _secondaryPort = 30002;
-    readonly string _ip = ip;
-    readonly Action<string> _log = log;
+    const int SecondaryPort = 30002;
 
     public void Upload(IProgram program)
     {
-        if (program.Code is null)
-        {
-            AddLog("Error: Program code was not generated.");
-            return;
-        }
-
-        var joinedCode = string.Join("\n", program.Code[0][0]);
-        Send(joinedCode);
+        var code = ProgramFile.RequireCode(program, filesPerGroup: 1);
+        Send(string.Join("\n", code[0][0]));
     }
 
     public void Pause() => Send("pause program");
@@ -152,33 +134,11 @@ class RemoteURSecondaryClient(string ip, Action<string> log) : IRemoteURBackend
 
     public void Send(string message)
     {
-        try
-        {
-            SendPrivate(message);
-        }
-        catch (Exception e)
-        {
-            AddLog($"Error: {e.Message}");
-        }
-    }
-
-    void SendPrivate(string message)
-    {
-        using TcpClient client = new();
-        client.Connect(_ip, _secondaryPort);
-
+        using TcpClient client = new() { SendTimeout = 5000 };
+        client.Connect(ip, SecondaryPort);
         using var stream = client.GetStream();
-        message += '\n';
-        byte[] sendBuffer = Encoding.ASCII.GetBytes(message);
-
-        stream.Write(sendBuffer, 0, sendBuffer.Length);
-
-        string firstLine = message[..message.IndexOf('\n')];
-        string text = firstLine.Length + 1 < message.Length
-            ? "Robot program" : message;
-
-        AddLog($"Sending: {text}");
+        var bytes = Encoding.ASCII.GetBytes(message + '\n');
+        stream.Write(bytes, 0, bytes.Length);
+        log(message.Contains('\n') ? "Sending: Robot program" : $"Sending: {message}");
     }
-
-    void AddLog(string message) => _log(message);
 }

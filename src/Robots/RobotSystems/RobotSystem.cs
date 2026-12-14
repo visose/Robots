@@ -36,12 +36,7 @@ public abstract class RobotSystem
 
     protected static double CheckFinite(double value, string name) => Util.CheckFinite(value, name);
 
-    protected static double[] CheckNumbers(double[] numbers, int length)
-    {
-        ArgumentOutOfRangeException.ThrowIfNotEqual(numbers.Length, length, nameof(numbers));
-
-        return Util.CheckFinite(numbers, nameof(numbers), "Numbers must be finite.");
-    }
+    protected static double[] CheckNumbers(double[] numbers, int length) => GeometryUtil.CheckNumbers(numbers, length);
 
     internal List<List<List<string>>> Code(Program program)
     {
@@ -163,6 +158,8 @@ public abstract class RobotSystem
 
                 if (previous.Length != jointCount)
                     throw new ArgumentException($"Previous joints for target {group} must contain {jointCount} value(s), but {previous.Length} were supplied.", nameof(prevJoints));
+
+                _ = Util.CheckFinite(previous, nameof(prevJoints), i => $"Previous joint value {i} must be finite.");
             }
         }
 

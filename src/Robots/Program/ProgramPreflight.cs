@@ -22,8 +22,7 @@ class ProgramPreflight(Program program)
         if (_program.Errors.Count > 0)
             return;
 
-        foreach (var target in targets)
-            ValidateFrame(target);
+        ValidateFrames(targets);
 
         _program.AddAttributes(attributes);
     }
@@ -225,51 +224,48 @@ class ProgramPreflight(Program program)
         _ => false
     };
 
-    void ValidateFrame(ProgramTarget programTarget)
+    void ValidateFrames(ProgramTarget[] targets)
     {
-        var frame = programTarget.Target.Frame;
-
-        string context = $"Frame {frame.Name}";
-
-        if (!frame.IsCoupled)
+        foreach (var target in targets)
         {
-            if (frame.CoupledMechanism != -1)
-                AddFrameError($"{context} has a coupled mechanism set but no mechanical group.", programTarget);
+            var frame = target.Target.Frame;
 
-            return;
+            if (frame.ValidateCoupling(_robotSystem, target.Group, out int planeIndex) is string error)
+                _program.AddError($"Frame {frame.Name} {error}", target.Index, target.Group);
+
+            target.CoupledPlaneIndex = planeIndex;
         }
 
-        if (_robotSystem is not IndustrialSystem industrialSystem)
-        {
-            AddFrameError($"{context} is coupled, but this robot system does not support frame coupling.", programTarget);
+        if (_program.Errors.Count > 0 || _robotSystem.RobotCount == 1)
             return;
-        }
 
-        if (frame.CoupledMechanicalGroup < 0 || frame.CoupledMechanicalGroup >= industrialSystem.MechanicalGroups.Count)
+        foreach (var target in targets)
         {
-            AddFrameError($"{context} is set to couple a nonexistent mechanical group.", programTarget);
-            return;
-        }
-
-        if (frame.CoupledMechanism == -1)
-        {
-            if (frame.CoupledMechanicalGroup == programTarget.Group)
+            if (HasCircularCoupling(target))
             {
-                AddFrameError($"{context} is set to couple the robot to itself.", programTarget);
+                _program.AddError("Circular frame coupling is not supported.", target.Index, target.Group);
                 return;
             }
         }
-        else if (frame.CoupledMechanism < 0 || frame.CoupledMechanism >= industrialSystem.MechanicalGroups[frame.CoupledMechanicalGroup].Externals.Length)
-        {
-            AddFrameError($"{context} is set to couple a nonexistent mechanism.", programTarget);
-            return;
-        }
-
-        programTarget.CoupledPlaneIndex = industrialSystem.GetPlaneIndex(frame);
     }
 
-    void AddFrameError(string message, ProgramTarget programTarget) =>
-        _program.AddError(message, programTarget.Index, programTarget.Group);
+    static bool HasCircularCoupling(ProgramTarget target)
+    {
+        var groups = target.SystemTarget.ProgramTargets;
+
+        for (int i = 0; i < groups.Count; i++)
+        {
+            int next = target.Target.Frame.CoupledMechanicalGroup;
+
+            if (next == -1 || next == target.Group)
+                return false;
+
+            target = groups[next];
+        }
+
+        // A chain longer than the number of groups must revisit a group.
+        return true;
+    }
 
     void ApplyNames(HashSet<TargetProperty> attributes, IReadOnlyList<ProgramTarget> targets, Dictionary<TargetProperty, string> renames)
     {
@@ -291,39 +287,24 @@ class ProgramPreflight(Program program)
         ReplaceProperties(targets, replacements);
     }
 
-    static void ReplaceProperties(IReadOnlyList<ProgramTarget> targets, IReadOnlyDictionary<TargetProperty, TargetProperty> replacements)
+    static void ReplaceProperties(IReadOnlyList<ProgramTarget> targets, Dictionary<TargetProperty, TargetProperty> replacements)
     {
         foreach (var programTarget in targets)
         {
             var target = programTarget.Target;
 
-            if (TryReplace(replacements, target.Tool, out Tool tool))
-                target = target.WithTool(tool);
+            programTarget.Target = target.WithAttributes(
+                Replace(target.Tool),
+                Replace(target.Frame),
+                Replace(target.Speed),
+                Replace(target.Zone));
 
-            if (TryReplace(replacements, target.Frame, out Frame frame))
-                target = target.WithFrame(frame);
-
-            if (TryReplace(replacements, target.Speed, out Speed speed))
-                target = target.WithSpeed(speed);
-
-            if (TryReplace(replacements, target.Zone, out Zone zone))
-                target = target.WithZone(zone);
-
-            programTarget.Target = target;
             programTarget.ReplaceCommands(replacements);
         }
-    }
 
-    static bool TryReplace<T>(IReadOnlyDictionary<TargetProperty, TargetProperty> replacements, T attribute, out T replacement)
-        where T : TargetProperty
-    {
-        if (replacements.TryGetValue(attribute, out var value))
+        T Replace<T>(T attribute) where T : TargetProperty
         {
-            replacement = (T)value;
-            return true;
+            return replacements.TryGetValue(attribute, out var value) ? (T)value : attribute;
         }
-
-        replacement = attribute;
-        return false;
     }
 }

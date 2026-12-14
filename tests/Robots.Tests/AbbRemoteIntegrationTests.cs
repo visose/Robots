@@ -1,5 +1,4 @@
 ﻿using NUnit.Framework;
-using Rhino.Geometry;
 
 namespace Robots.Tests;
 
@@ -9,8 +8,9 @@ public class AbbRemoteIntegrationTests
     [Explicit("Requires ROBOTS_ABB_CONTROLLER_IP, ABB runtime, and a RobotStudio virtual controller.")]
     public void UploadToRobotStudioVirtualController()
     {
-        var remote = CreateRemote();
-        remote.Upload(CreateProgram());
+        var program = TestRobots.AbbSampleProgram();
+        var remote = CreateRemote(program.RobotSystem);
+        remote.Upload(program);
 
         Assert.That(remote.Log.Any(log =>
             log.Contains("uploaded", StringComparison.OrdinalIgnoreCase)
@@ -21,14 +21,14 @@ public class AbbRemoteIntegrationTests
     [Explicit("Requires ROBOTS_ABB_CONTROLLER_IP, ABB runtime, and a RobotStudio virtual controller.")]
     public void PlayPauseRobotStudioVirtualController()
     {
-        var remote = CreateRemote();
+        var remote = CreateRemote(TestRobots.AbbIrb120());
         remote.Play();
         remote.Pause();
 
         Assert.That(remote.Log, Is.Not.Empty);
     }
 
-    static RemoteAbb CreateRemote()
+    static RemoteAbb CreateRemote(RobotSystem robot)
     {
         string ip = Environment.GetEnvironmentVariable("ROBOTS_ABB_CONTROLLER_IP")
             ?? throw new IgnoreException("ROBOTS_ABB_CONTROLLER_IP is not set.");
@@ -38,24 +38,10 @@ public class AbbRemoteIntegrationTests
         if (!string.IsNullOrWhiteSpace(helperPath) && !File.Exists(helperPath))
             throw new IgnoreException($"ROBOTS_ABB_REMOTE_HELPER was not found: {helperPath}");
 
-        var remote = (RemoteAbb)(CreateProgram().RobotSystem.Remote
+        var remote = (RemoteAbb)(robot.Remote
             ?? throw new InvalidOperationException("ABB remote was not created."));
 
         remote.IP = ip;
         return remote;
-    }
-
-    static Program CreateProgram()
-    {
-        var robot = TestRobots.AbbIrb120();
-        var planeA = Plane.WorldYZ;
-        var planeB = Plane.WorldYZ;
-        planeA.Origin = new(300, 200, 610);
-        planeB.Origin = new(300, -200, 610);
-        SimpleToolpath toolpath = new(
-            new CartesianTarget(planeA, RobotConfigurations.Wrist, Motions.Joint),
-            new CartesianTarget(planeB, null, Motions.Linear, speed: new(300)));
-
-        return new("TestProgram", robot, [toolpath]);
     }
 }

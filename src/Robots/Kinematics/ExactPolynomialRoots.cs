@@ -8,12 +8,9 @@ namespace Robots;
 static class ExactPolynomialRoots
 {
     const int MaxDegree = 16;
-    const int TargetDepth = 58;
-    // Binary64 roots can be separated much more deeply near zero than near one.
-    const int MaxDepth = 1100;
 
     /// <summary>
-    /// Finds distinct real roots of binary64 coefficients exactly, in ascending order.
+    /// Isolates distinct real roots exactly and returns the nearest doubles in ascending order.
     /// </summary>
     public static double[] Find(ReadOnlySpan<double> coefficients)
     {
@@ -24,8 +21,7 @@ static class ExactPolynomialRoots
     }
 
     /// <summary>
-    /// Tries to find distinct real roots exactly, returning false only when
-    /// distinct roots cannot be represented separately at double precision.
+    /// Returns false if distinct roots round to the same double.
     /// </summary>
     public static bool TryFind(
         ReadOnlySpan<double> coefficients,
@@ -46,22 +42,21 @@ static class ExactPolynomialRoots
         }
 
         var chain = CreateSturmChain(ref polynomial);
-        Dyadic left = new(-BigInteger.One, 0);
-        Dyadic right = new(BigInteger.One, 0);
-        var leftVariations = CountVariations(chain, left);
-        var rightVariations = CountVariations(chain, right);
+        var left = Evaluate(chain, new(-BigInteger.One, 0));
+        var right = Evaluate(chain, new(BigInteger.One, 0));
         List<double> found = new(polynomial.Degree);
 
         // V(a) - V(b) counts roots in (a, b], so include the left endpoint explicitly.
-        if (polynomial.SignAt(left) == 0)
+        if (left.IsRoot)
             found.Add(-1);
 
-        Stack<Interval> pending = new(TargetDepth + 1);
-        pending.Push(new(left, right, leftVariations, rightVariations, 0));
+        Stack<(Boundary Left, Boundary Right)> pending = new(polynomial.Degree);
+        pending.Push((left, right));
 
         while (pending.TryPop(out var interval))
         {
-            var count = interval.LeftVariations - interval.RightVariations;
+            (left, right) = interval;
+            int count = left.Variations - right.Variations;
 
             if (count == 0)
                 continue;
@@ -69,28 +64,42 @@ static class ExactPolynomialRoots
             if (count < 0)
                 throw new InvalidOperationException("The Sturm sequence produced an invalid root count.");
 
-            if (count == 1 && interval.Depth >= TargetDepth)
+            if (count == 1 && right.IsRoot)
             {
-                found.Add(Dyadic.Midpoint(interval.Left, interval.Right).ToDouble());
+                found.Add(right.Value.ToDouble());
                 continue;
             }
 
-            if (interval.Depth >= MaxDepth)
+            var middle = Evaluate(chain, Dyadic.Midpoint(left.Value, right.Value));
+
+            // The first unrepresentable midpoint is halfway between adjacent doubles.
+            // Count roots on each side exactly, rounding a midpoint root to even.
+            if (!middle.Value.IsRepresentable)
             {
-                roots = [];
-                return false;
+                double lower = left.Value.ToDouble();
+                double upper = right.Value.ToDouble();
+                int lowerCount = left.Variations - middle.Variations;
+
+                // A negative root can round up to zero without being exactly zero.
+                if (upper == 0 && !right.IsRoot)
+                    upper = -0.0;
+
+                if (middle.IsRoot && (BitConverter.DoubleToInt64Bits(lower) & 1) != 0)
+                    lowerCount--;
+
+                for (int i = 0; i < count; i++)
+                    found.Add(i < lowerCount ? lower : upper);
+
+                continue;
             }
 
-            var midpoint = Dyadic.Midpoint(interval.Left, interval.Right);
-            var midpointVariations = CountVariations(chain, midpoint);
-            var nextDepth = interval.Depth + 1;
+            // Visit nonempty intervals from left to right.
+            if (middle.Variations != right.Variations)
+                pending.Push((middle, right));
 
-            // Push the right interval first so the deterministic traversal remains left-to-right.
-            pending.Push(new(midpoint, interval.Right, midpointVariations, interval.RightVariations, nextDepth));
-            pending.Push(new(interval.Left, midpoint, interval.LeftVariations, midpointVariations, nextDepth));
+            if (left.Variations != middle.Variations)
+                pending.Push((left, middle));
         }
-
-        found.Sort();
 
         for (int i = 1; i < found.Count; i++)
         {
@@ -154,14 +163,15 @@ static class ExactPolynomialRoots
         return [.. chain];
     }
 
-    static int CountVariations(IntegerPolynomial[] chain, Dyadic value)
+    static Boundary Evaluate(IntegerPolynomial[] chain, Dyadic value)
     {
-        int previous = 0;
+        int previous = chain[0].SignAt(value);
+        bool isRoot = previous == 0;
         int variations = 0;
 
-        foreach (var polynomial in chain)
+        for (int i = 1; i < chain.Length; i++)
         {
-            var sign = polynomial.SignAt(value);
+            var sign = chain[i].SignAt(value);
 
             if (sign == 0)
                 continue;
@@ -172,7 +182,7 @@ static class ExactPolynomialRoots
             previous = sign;
         }
 
-        return variations;
+        return new(value, variations, isRoot);
     }
 
     static IntegerPolynomial Remainder(IntegerPolynomial dividend, IntegerPolynomial divisor)
@@ -237,21 +247,20 @@ static class ExactPolynomialRoots
         return IntegerPolynomial.FromRationals(quotient);
     }
 
-    readonly record struct Interval(
-        Dyadic Left,
-        Dyadic Right,
-        int LeftVariations,
-        int RightVariations,
-        int Depth);
+    readonly record struct Boundary(Dyadic Value, int Variations, bool IsRoot);
 
     readonly record struct Dyadic(BigInteger Numerator, int Exponent)
     {
+        // Bisection from [-1, 1] produces odd numerators after the initial split at zero.
+        public bool IsRepresentable => Exponent <= 1074 && BigInteger.Abs(Numerator).GetBitLength() <= 53;
+
         public static Dyadic Midpoint(Dyadic first, Dyadic second)
         {
             var exponent = Math.Max(first.Exponent, second.Exponent);
             var firstNumerator = first.Numerator << (exponent - first.Exponent);
             var secondNumerator = second.Numerator << (exponent - second.Exponent);
-            return new(firstNumerator + secondNumerator, exponent + 1);
+            var numerator = firstNumerator + secondNumerator;
+            return numerator.IsZero ? default : new(numerator, exponent + 1);
         }
 
         public double ToDouble() => Math.ScaleB((double)Numerator, -Exponent);

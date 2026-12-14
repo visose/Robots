@@ -48,6 +48,34 @@ class PolynomialRootsTests
     }
 
     [Test]
+    public void PartitionRefinesIsolatedRootsNearZero()
+    {
+        double tiny = Math.ScaleB(1, -300);
+        AssertPartitionRoots([-tiny, 0, 0, 1], [Math.ScaleB(1, -100)]);
+        AssertPartitionRoots([-tiny, -0.5, 1], [-2 * tiny, 0.5]);
+        AssertPartitionRoots([0, 0.2, 1], [-0.2, 0]);
+    }
+
+    [TestCase(-300, 1, 3)]
+    [TestCase(-1074, 1, 1)]
+    [TestCase(-1074, -1, 1)]
+    [TestCase(-1074, 1, 2)]
+    [TestCase(-1074, -1, 2)]
+    [TestCase(-1074, 3, 2)]
+    public void RoundsSmallRootsToTheNearestDouble(int exponent, int numerator, int divisor)
+    {
+        double value = Math.ScaleB(numerator, exponent);
+        double root = ExactPolynomialRoots.Find([-value, divisor]).Single();
+        Assert.That(BitConverter.DoubleToInt64Bits(root), Is.EqualTo(BitConverter.DoubleToInt64Bits(value / divisor)));
+    }
+
+    [Test]
+    public void RejectsDistinctRootsThatRoundToTheSameDouble()
+    {
+        Assert.That(ExactPolynomialRoots.TryFind([0, -double.Epsilon, 2], out _), Is.False);
+    }
+
+    [Test]
     public void FindsAllDegree16Roots()
     {
         double[] previous = [1];
@@ -65,8 +93,8 @@ class PolynomialRootsTests
             .Order()
             .ToArray();
 
-        AssertRoots(current, expected);
-        AssertPartitionRoots(current, expected);
+        Assert.That(ExactPolynomialRoots.Find(current), Is.EqualTo(expected).Within(2e-15));
+        AssertPartitionRoots(current, expected, tolerance: 2e-12);
     }
 
     [Test]
@@ -111,26 +139,15 @@ class PolynomialRootsTests
         });
     }
 
-    static void AssertRoots(double[] polynomial, double[] expected)
-    {
-        var actual = ExactPolynomialRoots.Find(polynomial);
+    static void AssertRoots(double[] polynomial, double[] expected) =>
+        Assert.That(ExactPolynomialRoots.Find(polynomial), Is.EqualTo(expected));
 
-        Assert.That(actual, Has.Length.EqualTo(expected.Length));
-        Assert.That(actual, Is.EqualTo(expected).Within(2e-15));
-    }
-
-    static void AssertPartitionRoots(double[] polynomial, double[] expected)
+    static void AssertPartitionRoots(double[] polynomial, double[] expected, double tolerance = 0)
     {
         Span<double> roots = stackalloc double[16];
         bool success = PolynomialRoots.TryFind(polynomial, roots, out int count);
-        var actual = roots[..count].ToArray();
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(success, Is.True);
-            Assert.That(count, Is.EqualTo(expected.Length));
-            Assert.That(actual, Is.EqualTo(expected).Within(2e-12));
-        });
+        Assert.That(success, Is.True);
+        Assert.That(roots[..count].ToArray(), Is.EqualTo(expected).Within(tolerance));
     }
 
     static double[] Power(double[] polynomial, int exponent)

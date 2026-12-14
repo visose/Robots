@@ -6,16 +6,76 @@ namespace Robots.Tests;
 
 public class RemoteFrankaTests
 {
-    [Test]
-    public void InvalidAddressClearsPreviousConnection()
+    [TestCase("not an absolute URI")]
+    [TestCase("ssh://operator:private-marker@bad host/programs")]
+    public void InvalidAddressClearsPreviousConnectionWithoutLoggingCredentials(string address)
     {
         using RemoteFranka remote = new() { IP = "ssh://example.invalid/programs" };
         Assert.That(remote.IP, Is.EqualTo("example.invalid"));
 
-        remote.IP = "not an absolute URI";
+        remote.IP = address;
 
         Assert.That(remote.IP, Is.Null);
         Assert.That(remote.Log, Has.Some.Contains("Invalid address"));
+        Assert.That(remote.Log, Has.None.Contains("private-marker"));
+    }
+
+    [Test]
+    public void UploadBelongsToTheCurrentControllerAndDirectory()
+    {
+        string marker = Guid.NewGuid().ToString("N");
+        string address = $"ssh://operator:{marker}@example.invalid/work%20area";
+        using RemoteFranka remote = new() { IP = address };
+        var program = TestRobots.FrankaPanda();
+        CustomProgram code = new("Sample", program, [0], [[["first", "last"]]]);
+
+        List<(string Text, string Name, string Directory, string Display)> uploads = [];
+        remote.Upload(code, (bytes, name, user) =>
+            uploads.Add((Encoding.UTF8.GetString(bytes), name, user.ProgramsDir, user.ToString())));
+
+        var sent = uploads.Single();
+        Assert.That(sent.Text, Is.EqualTo("first\nlast"));
+        Assert.That(sent.Name, Is.EqualTo("Sample.py"));
+        Assert.That(sent.Directory, Is.EqualTo("/work area"));
+        Assert.That(sent.Display, Does.Not.Contain(marker));
+
+        remote.IP = address;
+        Assert.That(remote.PlayCommand, Is.EqualTo("sudo -S python3 -u '/work area/Sample.py'"));
+        Assert.That(remote.Log, Has.None.Contains(marker));
+
+        remote.IP = address + "/other";
+        Assert.That(remote.PlayCommand, Is.Null);
+        remote.Upload(code, (_, _, _) => remote.IP = "ssh://other.invalid/programs");
+        Assert.That(remote.PlayCommand, Is.Null);
+        Assert.That(remote.Log, Has.Some.Contains("Controller changed"));
+    }
+
+    [Test]
+    public void RejectsMultiplePythonFilesBeforeUploading()
+    {
+        using RemoteFranka remote = new() { IP = "ssh://example.invalid/programs" };
+        CustomProgram program = new("Sample", TestRobots.FrankaPanda(), [0], [[["first"], ["second"]]]);
+        bool uploaded = false;
+
+        remote.Upload(program, (_, _, _) => uploaded = true);
+
+        Assert.That(uploaded, Is.False);
+        Assert.That(remote.PlayCommand, Is.Null);
+        Assert.That(remote.Log, Has.Some.Contains("file"));
+    }
+
+    [Test]
+    public void FailedUploadClearsPreviousProgram()
+    {
+        using RemoteFranka remote = new() { IP = "ssh://example.invalid/programs" };
+        CustomProgram program = new("Sample", TestRobots.FrankaPanda(), [0], [[["line"]]]);
+        remote.Upload(program, (_, _, _) => { });
+        Assert.That(remote.PlayCommand, Is.Not.Null);
+
+        remote.Upload(program, (_, _, _) => throw new IOException("Upload failed."));
+
+        Assert.That(remote.PlayCommand, Is.Null);
+        Assert.That(remote.Log, Has.Some.Contains("Upload failed."));
     }
 
     [Test]

@@ -1,5 +1,4 @@
-﻿using System.Diagnostics.CodeAnalysis;
-using Rhino.Geometry;
+﻿using Rhino.Geometry;
 using static System.Math;
 using static Robots.GeometryMath;
 
@@ -51,12 +50,15 @@ class NumericalKinematics(RobotArm robot, bool useModifiedDH, int? redundant) : 
         return true;
     }
 
-    protected override Transform[] ForwardKinematics(double[] joints)
+    protected override void ForwardKinematics(double[] joints, Span<Transform> transforms) =>
+        UpdateTransforms(joints, transforms, 0);
+
+    void UpdateTransforms(double[] joints, Span<Transform> transforms, int firstJoint)
     {
         if (_useModifiedDH)
-            return ModifiedDH(joints);
-
-        return DH(joints);
+            ModifiedDH(joints, transforms, firstJoint);
+        else
+            DH(joints, transforms, firstJoint);
     }
 
     double[] SolveInverse(Transform t, double[] external, PreviousJoints prevJoints, out List<string> errors)
@@ -66,29 +68,40 @@ class NumericalKinematics(RobotArm robot, bool useModifiedDH, int? redundant) : 
         errors = [];
         var previous = prevJoints.HasValue ? prevJoints.Values : _midJoints.AsSpan();
         var joints = previous.ToArray();
-        var error = new double[6];
+        Span<double> error = stackalloc double[6];
+        Span<double> deltas = _jointCount <= MaxStackJoints ? stackalloc double[_jointCount] : new double[_jointCount];
+        Span<Transform> transforms = _jointCount <= MaxStackJoints
+            ? stackalloc Transform[_jointCount]
+            : new Transform[_jointCount];
+
+        // Each joint contributes one contiguous column of six derivatives. A fixed joint keeps its zero column.
+        Span<double> jacobian = _jointCount <= MaxStackJoints
+            ? stackalloc double[6 * _jointCount]
+            : new double[6 * _jointCount];
+
+        jacobian.Clear();
 
         if (_redundant is int redundant)
             joints[redundant] = external.Length > 0 ? external[0] : previous[redundant];
 
         for (int i = 0; i < 400; i++)
         {
-            Transform forward = default;
-            double[,]? inverse = null;
+            bool solved = false;
 
-            for (int ii = 0; ii < 20; ii++)
+            for (int attempt = 0; attempt < 20; attempt++)
             {
-                forward = Forward(joints);
+                ForwardKinematics(joints, transforms);
+                var forward = transforms[^1];
                 Subtract(ref forward, ref t, error);
 
                 if (Converged(error))
                     return joints;
 
-                var jacobian = Jacobian(joints, ref forward);
+                FillJacobian(joints, ref forward, transforms, jacobian);
 
-                if (TryPseudoInverse(jacobian, out var candidate))
+                if (TryGetDeltas(jacobian, error, deltas))
                 {
-                    inverse = candidate;
+                    solved = true;
                     break;
                 }
 
@@ -99,15 +112,16 @@ class NumericalKinematics(RobotArm robot, bool useModifiedDH, int? redundant) : 
                 }
             }
 
-            if (inverse is null)
+            if (!solved)
             {
                 errors.Add("Target near singularity.");
                 return joints;
             }
 
-            var transpose = inverse.Transpose();
-            var deltas = error.Mult(transpose);
-            var maxValue = deltas.Max(Abs);
+            double maxValue = 0;
+
+            foreach (double delta in deltas)
+                maxValue = Max(maxValue, Abs(delta));
 
             if (maxValue > max)
             {
@@ -125,47 +139,41 @@ class NumericalKinematics(RobotArm robot, bool useModifiedDH, int? redundant) : 
         return joints;
     }
 
-    Transform Forward(double[] joints)
-    {
-        return ForwardKinematics(joints)[joints.Length - 1];
-    }
-
-    double[,] Jacobian(double[] joints, ref Transform f)
+    void FillJacobian(double[] joints, ref Transform f, Span<Transform> transforms, Span<double> jacobian)
     {
         const double step = 0.001;
-        var m = new double[6, _jointCount];
-        var move = new double[joints.Length];
-        Array.Copy(joints, move, joints.Length);
+        const double step2 = step * 2;
 
-        for (int i = 0; i < joints.Length; i++)
+        // Work backwards so the transforms before each perturbed joint still describe the original pose.
+        for (int i = joints.Length - 1; i >= 0; i--)
         {
             if (i == _redundant)
                 continue;
 
-            move[i] += step;
-            Transform d = Forward(move);
-            move[i] = joints[i];
-            var step2 = step * 2;
+            double original = joints[i];
+            joints[i] += step;
+            UpdateTransforms(joints, transforms, i);
+            var d = transforms[^1];
+            joints[i] = original;
 
-            m[0, i] = (d[0, 3] - f[0, 3]) / step;
-            m[1, i] = (d[1, 3] - f[1, 3]) / step;
-            m[2, i] = (d[2, 3] - f[2, 3]) / step;
-            m[3, i] = (d[2, 0] * f[1, 0] + d[2, 1] * f[1, 1] + f[1, 2] * d[2, 2] - d[1, 0] * f[2, 0] - f[2, 1] * d[1, 1] - d[1, 2] * f[2, 2]) / step2;
-            m[4, i] = (f[2, 0] * d[0, 0] + d[0, 1] * f[2, 1] + d[0, 2] * f[2, 2] - d[2, 0] * f[0, 0] - d[2, 1] * f[0, 1] - f[0, 2] * d[2, 2]) / step2;
-            m[5, i] = (d[1, 0] * f[0, 0] + f[0, 1] * d[1, 1] + d[1, 2] * f[0, 2] - f[1, 0] * d[0, 0] - d[0, 1] * f[1, 1] - d[0, 2] * f[1, 2]) / step2;
+            var column = jacobian.Slice(6 * i, 6);
+            column[0] = (d[0, 3] - f[0, 3]) / step;
+            column[1] = (d[1, 3] - f[1, 3]) / step;
+            column[2] = (d[2, 3] - f[2, 3]) / step;
+            column[3] = (d[2, 0] * f[1, 0] + d[2, 1] * f[1, 1] + f[1, 2] * d[2, 2] - d[1, 0] * f[2, 0] - f[2, 1] * d[1, 1] - d[1, 2] * f[2, 2]) / step2;
+            column[4] = (f[2, 0] * d[0, 0] + d[0, 1] * f[2, 1] + d[0, 2] * f[2, 2] - d[2, 0] * f[0, 0] - d[2, 1] * f[0, 1] - f[0, 2] * d[2, 2]) / step2;
+            column[5] = (d[1, 0] * f[0, 0] + f[0, 1] * d[1, 1] + d[1, 2] * f[0, 2] - f[1, 0] * d[0, 0] - d[0, 1] * f[1, 1] - d[0, 2] * f[1, 2]) / step2;
         }
-
-        return m;
     }
 
-    static bool Converged(double[] error)
+    static bool Converged(ReadOnlySpan<double> error)
     {
         Vector3d position = new(error[0], error[1], error[2]);
         Vector3d rotation = new(error[3], error[4], error[5]);
         return position.SquareLength <= 1e-10 && rotation.SquareLength <= 1e-16;
     }
 
-    static void Subtract(ref Transform f, ref Transform t, double[] error)
+    static void Subtract(ref Transform f, ref Transform t, Span<double> error)
     {
         var relative = t * RigidInverse(f);
         var rotation = relative.RotationVector();
@@ -177,71 +185,115 @@ class NumericalKinematics(RobotArm robot, bool useModifiedDH, int? redundant) : 
         error[5] = rotation.Z;
     }
 
-    static bool TryPseudoInverse(double[,] jacobian, [MaybeNullWhen(false)] out double[,] result)
+    static bool TryGetDeltas(ReadOnlySpan<double> jacobian, ReadOnlySpan<double> error, Span<double> deltas)
     {
-        const double tol = 1e-6;
+        int rows = error.Length;
+        int columns = deltas.Length;
+        int n = Min(rows, columns);
+        int stride = 2 * n;
+        bool wide = rows < columns;
 
-        var rows = jacobian.GetLength(0);
-        var columns = jacobian.GetLength(1);
+        // Form [JᵀJ | I] or [JJᵀ | I] directly. The square block is at most 6 × 6.
+        Span<double> values = stackalloc double[n * stride];
+        values.Clear();
 
-        var reverse = rows < columns;
-        var transpose = jacobian.Transpose();
-        var matrix = reverse ? jacobian.Mult(transpose) : transpose.Mult(jacobian);
-
-        int length = Min(rows, columns);
-        int length2 = length * 2;
-
-        var values = new double[length * length * 2];
-
-        // Copy to flat array and set diagonal to 1
-        for (int i = 0, j = 0; i < length; i++, j += length2)
+        for (int i = 0; i < n; i++)
         {
-            for (int k = 0; k < length; k++)
-                values[j + k] = matrix[i, k];
-
-            values[j + i + length] = 1;
-        }
-
-        // Gaussian elimination transform into row echelon form
-        for (int i = 0, j = 0; i < length - 1; i++, j += length2)
-        {
-            for (int k = i + 1; k < length; k++)
+            for (int j = 0; j <= i; j++)
             {
-                int stride = k * length2;
-                var value = values[stride + i] / values[j + i];
+                double dot = 0;
 
-                for (int l = i + 1; l < length2; l++)
-                    values[stride + l] -= value * values[j + l];
+                if (wide)
+                {
+                    for (int k = 0; k < columns; k++)
+                        dot += jacobian[k * rows + i] * jacobian[k * rows + j];
+                }
+                else
+                {
+                    for (int k = 0; k < rows; k++)
+                        dot += jacobian[i * rows + k] * jacobian[j * rows + k];
+                }
+
+                values[i * stride + j] = values[j * stride + i] = dot;
             }
+
+            values[i * stride + n + i] = 1;
         }
 
-        // Check for singular matrix
-        if (Abs(values[2 * length * length - length - 1]) < tol)
-        {
-            result = null;
+        if (!TryInvert(values, n))
             return false;
+
+        // Apply the pseudoinverse without materializing it. Keep the order of the two products.
+        for (int joint = 0; joint < columns; joint++)
+        {
+            double delta = 0;
+
+            for (int row = 0; row < rows; row++)
+            {
+                double entry = 0;
+
+                if (wide)
+                {
+                    for (int k = 0; k < n; k++)
+                        entry += jacobian[joint * rows + k] * values[k * stride + n + row];
+                }
+                else
+                {
+                    for (int k = 0; k < n; k++)
+                        entry += values[joint * stride + n + k] * jacobian[k * rows + row];
+                }
+
+                delta += error[row] * entry;
+            }
+
+            if (!double.IsFinite(delta))
+                return false;
+
+            deltas[joint] = delta;
         }
 
-        var inverse = new double[length, length];
+        return true;
+    }
 
-        for (int i = 0; i < length; i++)
+    static bool TryInvert(Span<double> values, int n)
+    {
+        const double tolerance = 1e-6;
+        int stride = 2 * n;
+
+        for (int i = 0; i < n; i++)
         {
-            for (int j = length - 1; j >= i; j--)
+            int row = i * stride;
+            double pivot = values[row + i];
+
+            if (!double.IsFinite(pivot) || pivot == 0 || (i == n - 1 && Abs(pivot) < tolerance))
+                return false;
+
+            for (int j = i + 1; j < n; j++)
             {
-                var stride = j * length2;
-                var value = values[stride + length + i];
+                int next = j * stride;
+                double factor = values[next + i] / pivot;
 
-                for (int l = j + 1; l < length; l++)
-                    value -= values[stride + l] * inverse[l, i];
-
-                value /= values[stride + j];
-
-                inverse[j, i] = value;
-                inverse[i, j] = value;
+                for (int k = i + 1; k < stride; k++)
+                    values[next + k] -= factor * values[row + k];
             }
         }
 
-        result = reverse ? transpose.Mult(inverse) : inverse.Mult(transpose);
+        // Back-substitute the lower triangle of the symmetric inverse into the right half.
+        for (int i = 0; i < n; i++)
+        {
+            for (int j = n - 1; j >= i; j--)
+            {
+                int row = j * stride;
+                double value = values[row + n + i];
+
+                for (int k = j + 1; k < n; k++)
+                    value -= values[row + k] * values[k * stride + n + i];
+
+                value /= values[row + j];
+                values[row + n + i] = values[i * stride + n + j] = value;
+            }
+        }
+
         return true;
     }
 }

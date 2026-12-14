@@ -6,8 +6,6 @@ namespace Robots;
 
 abstract class MechanismKinematics
 {
-    const int ExternalAxisNumberOffset = 6;
-
     protected readonly Mechanism _mechanism;
 
     protected readonly double[] _a;
@@ -29,15 +27,10 @@ abstract class MechanismKinematics
         _sα = joints.Map(joint => Sin(joint.Alpha));
     }
 
-    public KinematicSolution Solve(Target target, PreviousJoints prevJoints, Plane? basePlane)
+    public KinematicSolution Solve(Target target, PreviousJoints prevJoints, Plane? basePlane, bool includeTool = false)
     {
-        KinematicSolution solution = new();
-
         int jointCount = _mechanism.Joints.Length;
-
-        // Init properties
-        solution.Joints = new double[jointCount];
-        solution.Planes = new Plane[jointCount + 1];
+        KinematicSolution solution = new() { Planes = new Plane[jointCount + (includeTool ? 2 : 1)] };
 
         // Base plane
         solution.Planes[0] = _mechanism.BasePlane;
@@ -53,11 +46,18 @@ abstract class MechanismKinematics
 
         SetPlanes(solution, target);
 
-        // Move planes to base
+        // Even an identity transform updates Rhino's stored plane equations.
         var transform = solution.Planes[0].ToTransform();
 
-        for (int i = 1; i < jointCount + 1; i++)
+        for (int i = 1; i <= jointCount; i++)
             _ = solution.Planes[i].Transform(transform);
+
+        if (includeTool)
+        {
+            var tcp = target.Tool.Tcp;
+            tcp.Orient(ref solution.Planes[jointCount]);
+            solution.Planes[^1] = tcp;
+        }
 
         return solution;
     }
@@ -72,16 +72,14 @@ abstract class MechanismKinematics
 
     protected void SetExternalJoints(KinematicSolution solution, Target target)
     {
+        solution.Joints = new double[_mechanism.Joints.Length];
+
         foreach (var joint in _mechanism.Joints)
         {
-            int externalIndex = joint.Number - ExternalAxisNumberOffset;
+            if (joint.ExternalIndex >= target.External.Length)
+                throw new ArgumentException($"Missing value for external axis {joint.ExternalIndex + 1}.", nameof(target));
 
-            if (externalIndex < 0)
-                throw new InvalidOperationException("External mechanism joints must be numbered after the robot joints.");
-
-            solution.Joints[joint.Index] = externalIndex < target.External.Length
-                ? target.External[externalIndex]
-                : 0;
+            solution.Joints[joint.Index] = target.External[joint.ExternalIndex];
         }
     }
 
@@ -106,33 +104,23 @@ abstract class MechanismKinematics
         }
     }
 
-    protected Transform[] ModifiedDH(double[] joints)
+    protected void ModifiedDH(double[] joints, Span<Transform> transforms, int firstJoint = 0)
     {
-        var t = new Transform[joints.Length];
+        ArgumentOutOfRangeException.ThrowIfLessThan(transforms.Length, joints.Length, nameof(transforms));
 
-        for (int i = 0; i < joints.Length; i++)
+        for (int i = firstJoint; i < joints.Length; i++)
         {
             var c = Cos(joints[i]);
             var s = Sin(joints[i]);
+            Transform current = default;
 
-            t[i].Set(
-            c, -s, 0, _a[i],
-            s * _cα[i], c * _cα[i], -_sα[i], -_d[i] * _sα[i],
-            s * _sα[i], c * _sα[i], _cα[i], _d[i] * _cα[i]
-            );
+            current.Set(
+                c, -s, 0, _a[i],
+                s * _cα[i], c * _cα[i], -_sα[i], -_d[i] * _sα[i],
+                s * _sα[i], c * _sα[i], _cα[i], _d[i] * _cα[i]);
+
+            transforms[i] = i == 0 ? current : transforms[i - 1] * current;
         }
-
-        for (int i = 1; i < joints.Length; i++)
-            t[i] = t[i - 1] * t[i];
-
-        return t;
-    }
-
-    protected Transform[] DH(double[] joints)
-    {
-        var t = new Transform[joints.Length];
-        DH(joints, t);
-        return t;
     }
 
     protected static double GetChainLength(IReadOnlyList<Joint> joints)
@@ -145,11 +133,11 @@ abstract class MechanismKinematics
         return length;
     }
 
-    protected void DH(double[] joints, Span<Transform> transforms)
+    protected void DH(double[] joints, Span<Transform> transforms, int firstJoint = 0)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(transforms.Length, joints.Length, nameof(transforms));
 
-        for (int i = 0; i < joints.Length; i++)
+        for (int i = firstJoint; i < joints.Length; i++)
         {
             var c = Cos(joints[i]);
             var s = Sin(joints[i]);

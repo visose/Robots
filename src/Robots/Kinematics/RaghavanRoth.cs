@@ -1,4 +1,5 @@
-﻿using Rhino.Geometry;
+﻿using System.Numerics;
+using Rhino.Geometry;
 using static System.Math;
 using static Robots.GeometryMath;
 
@@ -683,6 +684,13 @@ static class RaghavanRoth
         if (TryNullVectorByElimination(matrix, result))
             return true;
 
+        // Store each column contiguously for the repeated Jacobi sweeps.
+        for (int row = 0; row < PolynomialSize; row++)
+        {
+            for (int column = 0; column < row; column++)
+                Swap(ref matrix[row * PolynomialSize + column], ref matrix[column * PolynomialSize + row]);
+        }
+
         Span<double> vectors = stackalloc double[matrixLength];
         vectors.Clear();
 
@@ -697,16 +705,19 @@ static class RaghavanRoth
 
             for (int first = 0; first < PolynomialSize - 1; first++)
             {
+                var a = Column(matrix, first);
+
                 for (int second = first + 1; second < PolynomialSize; second++)
                 {
+                    var b = Column(matrix, second);
                     double firstNorm = 0;
                     double secondNorm = 0;
                     double dot = 0;
 
                     for (int row = 0; row < PolynomialSize; row++)
                     {
-                        double firstValue = matrix[row * PolynomialSize + first];
-                        double secondValue = matrix[row * PolynomialSize + second];
+                        double firstValue = a[row];
+                        double secondValue = b[row];
                         firstNorm += firstValue * firstValue;
                         secondNorm += secondValue * secondValue;
                         dot += firstValue * secondValue;
@@ -723,8 +734,8 @@ static class RaghavanRoth
                     double tangent = CopySign(1 / (Abs(tau) + Hypot(1, tau)), tau);
                     double cosine = 1 / Sqrt(1 + tangent * tangent);
                     double sine = cosine * tangent;
-                    RotateColumns(matrix, first, second, cosine, sine);
-                    RotateColumns(vectors, first, second, cosine, sine);
+                    RotateColumns(a, b, cosine, sine);
+                    RotateColumns(Column(vectors, first), Column(vectors, second), cosine, sine);
                 }
             }
 
@@ -740,11 +751,8 @@ static class RaghavanRoth
         {
             double norm = 0;
 
-            for (int row = 0; row < PolynomialSize; row++)
-            {
-                double value = matrix[row * PolynomialSize + column];
+            foreach (double value in Column(matrix, column))
                 norm += value * value;
-            }
 
             if (norm < minimumNorm)
             {
@@ -762,16 +770,17 @@ static class RaghavanRoth
             return false;
         }
 
+        var vector = Column(vectors, minimumColumn);
         double vectorScale = 0;
 
-        for (int row = 0; row < PolynomialSize; row++)
-            vectorScale = Max(vectorScale, Abs(vectors[row * PolynomialSize + minimumColumn]));
+        foreach (double value in vector)
+            vectorScale = Max(vectorScale, Abs(value));
 
         if (vectorScale == 0)
             return false;
 
         for (int row = 0; row < PolynomialSize; row++)
-            result[row] = vectors[row * PolynomialSize + minimumColumn] / vectorScale;
+            result[row] = vector[row] / vectorScale;
 
         return true;
     }
@@ -1015,21 +1024,29 @@ static class RaghavanRoth
         basis[8] = 1;
     }
 
-    static void RotateColumns(
-        Span<double> matrix,
-        int first,
-        int second,
-        double cosine,
-        double sine)
+    static Span<double> Column(Span<double> matrix, int index) => matrix.Slice(index * PolynomialSize, PolynomialSize);
+
+    static void RotateColumns(Span<double> first, Span<double> second, double cosine, double sine)
     {
-        for (int row = 0; row < PolynomialSize; row++)
+        int row = 0;
+
+        if (Vector.IsHardwareAccelerated)
         {
-            int firstIndex = row * PolynomialSize + first;
-            int secondIndex = row * PolynomialSize + second;
-            double firstValue = matrix[firstIndex];
-            double secondValue = matrix[secondIndex];
-            matrix[firstIndex] = cosine * firstValue - sine * secondValue;
-            matrix[secondIndex] = sine * firstValue + cosine * secondValue;
+            for (; row <= PolynomialSize - Vector<double>.Count; row += Vector<double>.Count)
+            {
+                Vector<double> a = new(first[row..]);
+                Vector<double> b = new(second[row..]);
+                (cosine * a - sine * b).CopyTo(first[row..]);
+                (sine * a + cosine * b).CopyTo(second[row..]);
+            }
+        }
+
+        for (; row < PolynomialSize; row++)
+        {
+            double a = first[row];
+            double b = second[row];
+            first[row] = cosine * a - sine * b;
+            second[row] = sine * a + cosine * b;
         }
     }
 

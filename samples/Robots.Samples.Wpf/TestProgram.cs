@@ -1,9 +1,8 @@
 ﻿using Rhino.Geometry;
-using Plane = Rhino.Geometry.Plane;
 
 namespace Robots.Samples.Wpf;
 
-class TestProgram
+static class TestProgram
 {
     public static async Task<Program> Create()
     {
@@ -23,25 +22,17 @@ class TestProgram
 
     static async Task<RobotSystem> GetRobot()
     {
-        var name = "Bartlett-IRB120";
+        const string name = "Bartlett-IRB120";
 
-        try
-        {
-            return FileIO.LoadRobotSystem(name, Plane.WorldXY);
-        }
-        catch (ArgumentException e)
-        {
-            if (!e.Message.Contains("not found"))
-                throw;
-
+        if (!FileIO.List(ElementType.RobotSystem).Contains(name, StringComparer.OrdinalIgnoreCase))
             await DownloadLibrary();
-            return FileIO.LoadRobotSystem(name, Plane.WorldXY);
-        }
+
+        return FileIO.LoadRobotSystem(name, Plane.WorldXY);
     }
 
     static async Task DownloadLibrary()
     {
-        OnlineLibrary online = new();
+        using OnlineLibrary online = new();
         await online.UpdateLibrary();
         var bartlett = online.Libraries["Bartlett"];
         await online.DownloadLibrary(bartlett);

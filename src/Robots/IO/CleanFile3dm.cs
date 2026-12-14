@@ -15,14 +15,11 @@ public static class File3dmCleaner
     {
         StringBuilder log = new();
         var path = RobotLibrary.LocalPath;
-        var files = Directory.EnumerateFiles(path, "*.3dm")
-        .Where(f => Path.GetExtension(f).EqualsIgnoreCase(".3dm"));
-
-        foreach (var file in files)
+        foreach (var file in Directory.EnumerateFiles(path, "*.3dm"))
         {
             var library = Path.GetFileNameWithoutExtension(file);
 
-            var doc = File3dm.Read(file);
+            using var doc = MeshIO.ReadDocument(file);
             List<Guid> delete = [];
             List<(Guid id, Mesh mesh, ObjectAttributes att)> modify = [];
 
@@ -103,16 +100,7 @@ public static class File3dmCleaner
 
             // layers
 
-            var emptyLayers = doc.AllLayers
-                .Where(l =>
-                {
-                    var children = doc.AllLayers.Where(c => c.ParentLayerId == l.Id);
-                    var indices = children.Append(l).Select(l => l.Index);
-                    bool hasObjects = doc.Objects.Any(o => indices.Any(i => i == o.Attributes.LayerIndex));
-                    return !hasObjects;
-                })
-                .Select(l => (l.Name, l.Index))
-                .ToList();
+            var emptyLayers = FindEmptyLayers(doc);
 
             foreach (var (name, i) in emptyLayers)
             {
@@ -137,6 +125,21 @@ public static class File3dmCleaner
         }
 
         return log.ToString();
+    }
+
+    internal static List<(string Name, int Index)> FindEmptyLayers(File3dm doc)
+    {
+        HashSet<int> occupied = [];
+
+        foreach (var obj in doc.Objects)
+        {
+            var layer = doc.AllLayers.FindIndex(obj.Attributes.LayerIndex);
+
+            while (layer is not null && occupied.Add(layer.Index) && layer.ParentLayerId != Guid.Empty)
+                layer = doc.AllLayers.FindId(layer.ParentLayerId);
+        }
+
+        return [.. doc.AllLayers.Where(layer => !occupied.Contains(layer.Index)).Select(layer => (layer.Name, layer.Index))];
     }
 
 #if RHINOCOMMON

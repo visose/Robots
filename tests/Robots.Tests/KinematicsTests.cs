@@ -82,6 +82,38 @@ public class KinematicsTests
     }
 
     [Test]
+    public void GroupSolutionOwnsJointsAndAddsToolPlaneAfterFlange()
+    {
+        var system = TestRobots.AbbIrb120();
+        var robot = system.GetRobot(0);
+        Tool tool = new(Plane.WorldXY.WithOrigin(10, 20, 30));
+        JointTarget target = new([0.3, 1.1, 0.4, -0.5, 0.7, 0.6], tool);
+        var arm = robot.Kinematics(target);
+        var group = system.Kinematics([target]).Single();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(group.Joints, Is.EqualTo(target.Joints).And.Not.SameAs(target.Joints));
+            Assert.That(group.Planes[..^1], Is.EqualTo(arm.Planes));
+            Assert.That(group.Planes[^1].Origin.DistanceTo(arm.Planes[^1].PointAt(10, 20, 30)), Is.LessThan(1e-9));
+        });
+    }
+
+    [Test]
+    public void PreviousJointsMustBeFiniteAtBothPublicBoundaries()
+    {
+        var system = TestRobots.AbbIrb120();
+        var robot = system.GetRobot(0);
+        double[] previous = [0, 0, double.NaN, 0, 0, 0];
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(() => system.Kinematics([Target.Default], [previous]), Throws.ArgumentException);
+            Assert.That(() => robot.Kinematics(Target.Default, previous), Throws.ArgumentException);
+        });
+    }
+
+    [Test]
     public void RobotSystemRejectsWrongJointCountAtPublicBoundary()
     {
         var robot = TestRobots.AbbIrb120();

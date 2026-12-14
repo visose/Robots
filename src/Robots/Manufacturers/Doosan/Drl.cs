@@ -312,9 +312,10 @@ public static class DrlProgramFile
     public static void Save(IProgram program, string folder)
     {
         ProgramFile.ValidateFolder(folder);
-        var codes = ProgramFile.RequireCode(program)[0];
+        int count = program.MultiFileIndices.Count;
+        var codes = ProgramFile.RequireCode(program, filesPerGroup: count > 1 ? count + 1 : 1)[0];
 
-        if (program.MultiFileIndices.Count == 1)
+        if (count <= 1)
         {
             Write(codes[0], folder, program.Name);
             return;

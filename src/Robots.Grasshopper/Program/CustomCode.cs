@@ -11,7 +11,7 @@ public class CustomCode() : Component(
     protected override void RegisterInputParams(GH_InputParamManager pManager)
     {
         _ = pManager.AddParameter(new ProgramParameter(), "Program", "P", "Program whose generated code will be replaced.", GH_ParamAccess.item);
-        _ = pManager.AddTextParameter("Code", "C", "Replacement robot code.", GH_ParamAccess.tree);
+        _ = pManager.AddTextParameter("Code", "C", "Replacement robot code. Keep one branch per file and the original group paths for multiple robots.", GH_ParamAccess.tree);
     }
 
     protected override void RegisterOutputParams(GH_OutputParamManager pManager)
@@ -26,9 +26,9 @@ public class CustomCode() : Component(
         if (program is not Program p)
             throw new ArgumentException("Input program cannot have custom code.");
 
-        if (program.Code is not { Count: > 0 })
+        if (program.Code is not { Count: > 0 } original)
             throw new RuntimeWarningException("Input program has no generated code.");
 
-        _ = DA.SetData(0, p.CustomCode([DA.TextTree(1)]));
+        _ = DA.SetData(0, p.CustomCode(DA.ProgramCode(1, original)));
     }
 }

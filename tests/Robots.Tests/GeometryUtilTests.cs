@@ -6,6 +6,22 @@ namespace Robots.Tests;
 public class GeometryUtilTests
 {
     [Test]
+    public void WorldOrientationRetainsSmallFrameOffsets()
+    {
+        var frame = Plane.WorldXY.WithOrigin(1e-15, 0, 0);
+        var forward = Plane.WorldXY;
+        var inverse = Plane.WorldXY;
+        forward.Orient(ref frame);
+        inverse.InverseOrient(ref frame);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(forward.OriginX, Is.EqualTo(1e-15));
+            Assert.That(inverse.OriginX, Is.EqualTo(-1e-15));
+        });
+    }
+
+    [Test]
     public void QuaternionToPlaneNormalizesInput()
     {
         var plane = GeometryUtil.QuaternionToPlane(0, 0, 0, 1, 0, 0, 1);

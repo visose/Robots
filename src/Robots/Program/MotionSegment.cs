@@ -1,6 +1,5 @@
 ﻿using Rhino.Geometry;
 using static System.Math;
-using static Robots.Util;
 
 namespace Robots;
 
@@ -60,13 +59,13 @@ readonly record struct MotionSegment(SystemTarget Start, SystemTarget End, Syste
 
     internal int GetDivisions(RobotSystem robot, double linearStep, double angularStep)
     {
-        int divisions = Corner is null ? 1 : 2;
+        double divisions = Corner is null ? 1 : 2;
 
         for (int group = 0; group < Start.ProgramTargets.Count; group++)
         {
             var corner = Corner?.ProgramTargets[group];
             var joints = robot.GetJoints(group);
-            int current = corner is null || !corner.Target.Zone.IsFlyBy
+            double current = corner is null || !corner.Target.Zone.IsFlyBy
                 ? GetLineDivisions(Start.ProgramTargets[group], End.ProgramTargets[group], joints, linearStep, angularStep)
                 : GetLineDivisions(Start.ProgramTargets[group], corner, joints, linearStep, angularStep)
                     + GetLineDivisions(corner, End.ProgramTargets[group], joints, linearStep, angularStep);
@@ -74,19 +73,28 @@ readonly record struct MotionSegment(SystemTarget Start, SystemTarget End, Syste
             divisions = Max(divisions, current);
         }
 
-        return divisions;
+        return DivisionCount(divisions);
+    }
+
+    internal static int DivisionCount(double divisions)
+    {
+        // A checked segment also stores its starting sample. Guard before converting to int.
+        if (!double.IsFinite(divisions) || divisions > Array.MaxLength - 1)
+            throw new ArgumentOutOfRangeException(nameof(divisions), "Motion requires too many samples. Increase the step size.");
+
+        return Max(1, (int)Ceiling(divisions));
     }
 
     double NormalizeTime(double time)
     {
         double duration = End.TotalTime - Start.TotalTime;
 
-        return duration <= TimeTol
+        return duration <= 0
             ? 0.0
             : Clamp((time - Start.TotalTime) / duration, 0.0, 1.0);
     }
 
-    static int GetLineDivisions(ProgramTarget start, ProgramTarget end, IReadOnlyList<Joint> joints, double linearStep, double angularStep)
+    static double GetLineDivisions(ProgramTarget start, ProgramTarget end, IReadOnlyList<Joint> joints, double linearStep, double angularStep)
     {
         double distance = start.WorldPlane.Origin.DistanceTo(end.WorldPlane.Origin);
         double divisions = Max(distance / linearStep,
@@ -99,7 +107,7 @@ readonly record struct MotionSegment(SystemTarget Start, SystemTarget End, Syste
             divisions = Max(divisions, delta / step);
         }
 
-        return Max(1, (int)Ceiling(divisions));
+        return Max(1, Ceiling(divisions));
     }
 
     static Target CreateFlybyTarget(RobotSystem robot, ProgramTarget corner, ProgramTarget next, ProgramTarget entry, ProgramTarget exit, double t)

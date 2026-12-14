@@ -1,19 +1,21 @@
-﻿
+﻿using System.Diagnostics;
+
 namespace Robots.Grasshopper;
 
 public sealed class Simulation() : Component(
     "Program Simulation",
-    "Simulates a checked robot program. Right-click for playback controls.",
+    "Simulates a checked robot program. Use the Playback button to play, pause, or change speed.",
     "Components",
     "{6CE35140-A625-4686-B8B3-B734D9A36CFC}",
     GH_Exposure.quinary)
 {
+    readonly Stopwatch _clock = new();
     SimulationForm? _form;
-    DateTime? _lastTime;
+    Program? _program;
     double _time;
     double _lastInputTime;
 
-    internal double Speed = 1;
+    double _speed = 1;
 
     protected override void RegisterInputParams(GH_InputParamManager pManager)
     {
@@ -25,8 +27,8 @@ public sealed class Simulation() : Component(
     protected override void RegisterOutputParams(GH_OutputParamManager pManager)
     {
         _ = pManager.AddMeshParameter("System Meshes", "M", "Robot system meshes at the current time.", GH_ParamAccess.list);
-        _ = pManager.AddNumberParameter("Joint Rotations", "J", "Joint rotations in radians at the current time.", GH_ParamAccess.list);
-        _ = pManager.AddPlaneParameter("Plane", "P", "TCP planes at the current time.", GH_ParamAccess.list);
+        _ = pManager.AddNumberParameter("Joint Rotations", "J", "Joint values in radians or millimeters at the current time.", GH_ParamAccess.list);
+        _ = pManager.AddPlaneParameter("Plane", "P", "Base, joint, and TCP planes at the current time.", GH_ParamAccess.list);
         _ = pManager.AddIntegerParameter("Index", "I", "Current target index.", GH_ParamAccess.item);
         _ = pManager.AddNumberParameter("Time", "T", "Current time in seconds.", GH_ParamAccess.item);
         _ = pManager.AddParameter(new ProgramParameter(), "Program", "P", "Pass-through program for visualization components that use simulation state.", GH_ParamAccess.item);
@@ -44,11 +46,10 @@ public sealed class Simulation() : Component(
 
         inputTime = isNormalized ? inputTime * p.Duration : inputTime;
 
-        if (_lastInputTime != inputTime)
+        if (!ReferenceEquals(_program, p) || _lastInputTime != inputTime)
         {
-            if (_lastTime is not null)
-                Pause();
-
+            Pause();
+            _program = p;
             _time = inputTime;
             _lastInputTime = inputTime;
         }
@@ -82,20 +83,38 @@ public sealed class Simulation() : Component(
         _ = DA.SetData(5, inputProgram);
         _ = DA.SetDataList(6, errors);
 
-        Update();
+        if (_clock.IsRunning && _speed != 0)
+            OnPingDocument()?.ScheduleSolution(1, Advance);
     }
 
-    internal void TogglePlay()
+    void Advance(GH_Document document)
     {
-        if (_lastTime is null)
+        if (!_clock.IsRunning || _speed == 0 || !ReferenceEquals(document, OnPingDocument()))
+            return;
+
+        _time += _clock.Elapsed.TotalSeconds * _speed;
+        _clock.Restart();
+        ExpireSolution(false);
+    }
+
+    internal void SetPlaying(bool play)
+    {
+        if (!play)
         {
-            _lastTime = DateTime.Now;
-            ExpireSolution(true);
+            _clock.Reset();
+            return;
         }
-        else
-        {
-            Pause();
-        }
+
+        _clock.Restart();
+        ExpireSolution(true);
+    }
+
+    internal void SetSpeed(double speed)
+    {
+        _speed = speed;
+
+        if (_clock.IsRunning)
+            SetPlaying(true);
     }
 
     internal void Stop()
@@ -107,21 +126,8 @@ public sealed class Simulation() : Component(
 
     void Pause()
     {
+        _clock.Reset();
         _ = (_form?.Play.Checked = false);
-
-        _lastTime = null;
-    }
-
-    void Update()
-    {
-        if (_lastTime is null)
-            return;
-
-        var currentTime = DateTime.Now;
-        TimeSpan delta = currentTime - _lastTime.Value;
-        _lastTime = currentTime;
-        _time += delta.TotalSeconds * Speed;
-        ExpireSolution(true);
     }
 
     public override void CreateAttributes()
@@ -131,9 +137,12 @@ public sealed class Simulation() : Component(
 
     public override void RemovedFromDocument(GH_Document document)
     {
+        Pause();
+        _program = null;
+        _form?.Dispose();
+        _form = null;
+        _speed = 1;
         base.RemovedFromDocument(document);
-
-        _ = (_form?.Visible = false);
     }
 
     void ToggleForm()

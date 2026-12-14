@@ -29,6 +29,7 @@ public class Collision
     readonly double _angularStep;
     readonly int[] _first;
     readonly int[] _second;
+    readonly bool[] _selected;
     readonly Mesh? _environment;
     readonly int _environmentPlane;
 
@@ -46,7 +47,8 @@ public class Collision
         ArgumentOutOfRangeException.ThrowIfLessThan(environmentPlane, -1);
         _environmentPlane = environmentPlane;
 
-        int meshCount = RhinoMeshPoser.CreateCollision(_program.RobotSystem).Meshes.Length + (_environment is null ? 0 : 1);
+        int meshCount = _system.DefaultPose.CollisionMeshes.Sum(group => group.Length + 1) + (environment is null ? 0 : 1);
+        _selected = new bool[meshCount];
         _first = ValidateSet(first, nameof(first), meshCount);
         _second = ValidateSet(second, nameof(second), meshCount);
         ValidateEnvironmentPlane(environmentPlane);
@@ -54,7 +56,7 @@ public class Collision
         Collide();
     }
 
-    static int[] ValidateSet(IReadOnlyList<int> indices, string name, int meshCount)
+    int[] ValidateSet(IReadOnlyList<int> indices, string name, int meshCount)
     {
         var result = new int[indices.Count];
 
@@ -66,6 +68,7 @@ public class Collision
             if (resolved < 0 || resolved >= meshCount)
                 throw new ArgumentOutOfRangeException(name, index, $"Collision mesh index {index} is outside the available mesh range {-meshCount}..{meshCount - 1}.");
 
+            _selected[resolved] = true;
             result[i] = resolved;
         }
 
@@ -80,7 +83,7 @@ public class Collision
         if (_program.Targets.Count == 0)
             throw new InvalidOperationException("Collision checking requires at least one target.");
 
-        int planeCount = _program.Targets[0].Planes.Length;
+        int planeCount = _program.Targets[0].ProgramTargets.Sum(t => t.Kinematics.Planes.Length);
 
         if (_environmentPlane >= planeCount)
             throw new ArgumentOutOfRangeException(nameof(environmentPlane), environmentPlane, $"Environment plane index is outside the posed robot plane range 0..{planeCount - 1}.");
@@ -100,112 +103,121 @@ public class Collision
 
         var segments = _program.MotionSegments;
 
-        if (segments.Count == 0)
-        {
-            var meshPoser = RhinoMeshPoser.CreateCollision(_system);
-
-            foreach (var target in _program.Targets)
-            {
-                var kinematics = target.ProgramTargets.MapToList(t => t.Kinematics);
-                Meshes = FindCollision(meshPoser, kinematics, target);
-
-                if (Meshes is null)
-                    continue;
-
-                CollisionTarget = target;
-                break;
-            }
-
-            return;
-        }
-
         object gate = new();
         int collisionPosition = int.MaxValue;
 
-        _ = Parallel.For(0, segments.Count, (position, state) =>
+        // Each interval also owns stationary targets before it. The last iteration
+        // covers any remaining targets, including programs with no motion.
+        _ = Parallel.For(0, segments.Count + 1, () => new Sampler(this), (position, state, sampler) =>
         {
-            lock (gate)
+            int previous = position == 0 ? -1 : segments[position - 1].TargetIndex;
+            int next = position == segments.Count ? _program.Targets.Count : segments[position].TargetIndex;
+
+            for (int i = previous + 1; i < next; i++)
             {
-                if (position >= collisionPosition)
-                    return;
+                var target = _program.Targets[i];
+
+                if (sampler.CheckTarget(target) is { } meshes)
+                {
+                    Record(target, meshes);
+                    return sampler;
+                }
             }
 
-            var segment = segments[position];
-            int divisions = segment.GetDivisions(_system, _linearStep, _angularStep);
-            var meshPoser = RhinoMeshPoser.CreateCollision(_program.RobotSystem);
-            int j = position == 0 ? 0 : 1;
-            var prevJoints = segment.Start.JointSets();
-            var targets = new Target[segment.Start.ProgramTargets.Count];
+            if (position < segments.Count && sampler.CheckSegment(segments[position], state) is { } hit)
+                Record(_program.Targets[next], hit);
 
-            for (int i = j; i <= divisions; i++)
+            return sampler;
+
+            void Record(SystemTarget target, Mesh[] meshes)
+            {
+                lock (gate)
+                {
+                    if (position < collisionPosition)
+                    {
+                        Meshes = meshes;
+                        CollisionTarget = target;
+                        collisionPosition = position;
+                    }
+                }
+
+                state.Break();
+            }
+        }, _ => { });
+    }
+
+    class Sampler(Collision check)
+    {
+        readonly RhinoMeshPoser _poser = RhinoMeshPoser.CreateCollision(check._system, check._selected);
+        readonly Mesh[] _first = new Mesh[check._first.Length];
+        readonly Mesh[] _second = new Mesh[check._second.Length];
+        readonly Target[] _targets = new Target[check._system.RobotCount];
+        readonly Tool[] _tools = new Tool[check._system.RobotCount];
+        readonly double[][] _previous = new double[check._system.RobotCount][];
+
+        public Mesh[]? CheckTarget(SystemTarget target)
+        {
+            for (int i = 0; i < _tools.Length; i++)
+                _tools[i] = target.ProgramTargets[i].Target.Tool;
+
+            return FindCollision(target.ProgramTargets.Map(t => t.Kinematics));
+        }
+
+        public Mesh[]? CheckSegment(MotionSegment segment, ParallelLoopState state)
+        {
+            int divisions = segment.GetDivisions(check._system, check._linearStep, check._angularStep);
+            var target = check._program.Targets[segment.TargetIndex];
+            int firstSample = 1;
+
+            for (int i = 0; i < _tools.Length; i++)
+            {
+                _tools[i] = target.ProgramTargets[i].Target.Tool;
+
+                if (_tools[i] != segment.Start.ProgramTargets[i].Target.Tool)
+                    firstSample = 0;
+            }
+
+            for (int i = firstSample; i <= divisions && !state.ShouldExitCurrentIteration; i++)
             {
                 double t = i / (double)divisions;
                 double time = segment.Start.TotalTime + ((segment.End.TotalTime - segment.Start.TotalTime) * t);
-                _ = segment.Lerp(_system, time, targets);
-                prevJoints = segment.PreviousSample(time).JointSets(prevJoints);
-                var kinematics = _program.RobotSystem.Kinematics(targets, prevJoints);
-                var meshes = FindCollision(meshPoser, kinematics, _program.Targets[segment.TargetIndex]);
+                _ = segment.Lerp(check._system, time, _targets);
+                _ = segment.PreviousSample(time).JointSets(_previous);
+                var kinematics = check._system.Kinematics(_targets, _previous);
 
-                if (meshes is not null)
-                {
-                    lock (gate)
-                    {
-                        if (position < collisionPosition)
-                        {
-                            Meshes = meshes;
-                            CollisionTarget = _program.Targets[segment.TargetIndex];
-                            collisionPosition = position;
-                        }
-                    }
-
-                    state.Break();
-                    break;
-                }
+                if (FindCollision(kinematics) is { } meshes)
+                    return meshes;
             }
-        });
-    }
 
-    Mesh[]? FindCollision(RhinoMeshPoser meshPoser, IReadOnlyList<KinematicSolution> kinematics, SystemTarget target)
-    {
-        ThrowIfKinematicErrors(kinematics);
-        var meshes = PoseMeshes(meshPoser, kinematics, target);
-        var setA = SelectMeshes(meshes, _first);
-        var setB = SelectMeshes(meshes, _second);
-        var clashes = Rhino.Geometry.Intersect.MeshClash.Search(setA, setB, 1, 1);
-        return clashes.Length == 0 ? null : [clashes[0].MeshA, clashes[0].MeshB];
-    }
-
-    Mesh[] PoseMeshes(RhinoMeshPoser meshPoser, IReadOnlyList<KinematicSolution> kinematics, SystemTarget systemTarget)
-    {
-        meshPoser.Pose(kinematics, systemTarget);
-        var meshes = meshPoser.Meshes;
-
-        if (_environment is null)
-            return meshes;
-
-        var result = new Mesh[meshes.Length + 1];
-        Array.Copy(meshes, result, meshes.Length);
-        result[^1] = _environmentPlane == -1
-            ? _environment
-            : _environment.DuplicateMesh();
-
-        if (_environmentPlane != -1)
-        {
-            var plane = GetPlane(kinematics, _environmentPlane);
-            _ = result[^1].Transform(plane.ToTransform());
+            return null;
         }
 
-        return result;
-    }
+        Mesh[]? FindCollision(IReadOnlyList<KinematicSolution> kinematics)
+        {
+            ThrowIfKinematicErrors(kinematics);
+            _poser.Pose(kinematics, _tools);
+            var meshes = _poser.Meshes;
 
-    static Mesh[] SelectMeshes(Mesh[] meshes, int[] indices)
-    {
-        var selected = new Mesh[indices.Length];
+            if (check._environment is not null && check._selected[^1])
+            {
+                meshes[^1] = check._environment;
 
-        for (int i = 0; i < selected.Length; i++)
-            selected[i] = meshes[indices[i]];
+                if (check._environmentPlane != -1)
+                {
+                    var plane = GetPlane(kinematics, check._environmentPlane);
+                    meshes[^1] = RhinoMeshPoser.Transformed(check._environment, plane.ToTransform());
+                }
+            }
 
-        return selected;
+            for (int i = 0; i < _first.Length; i++)
+                _first[i] = meshes[check._first[i]];
+
+            for (int i = 0; i < _second.Length; i++)
+                _second[i] = meshes[check._second[i]];
+
+            var clashes = Rhino.Geometry.Intersect.MeshClash.Search(_first, _second, 1, 1);
+            return clashes.Length == 0 ? null : [clashes[0].MeshA, clashes[0].MeshB];
+        }
     }
 
     static void ThrowIfKinematicErrors(IReadOnlyList<KinematicSolution> kinematics)

@@ -31,7 +31,7 @@ class SimulationForm : ComponentForm
             TabIndex = 0
         };
 
-        Play.CheckedChanged += (s, e) => component.TogglePlay();
+        Play.CheckedChanged += (s, e) => component.SetPlaying(Play.Checked is true);
 
         Button stop = new()
         {
@@ -55,12 +55,16 @@ class SimulationForm : ComponentForm
             Value = 100,
         };
 
-        slider.ValueChanged += (s, e) => component.Speed = slider.Value / 100.0; ;
-
         Label speedLabel = new()
         {
             Text = "100%",
             VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        slider.ValueChanged += (s, e) =>
+        {
+            speedLabel.Text = $"{slider.Value}%";
+            component.SetSpeed(slider.Value / 100.0);
         };
 
         DynamicLayout layout = new();

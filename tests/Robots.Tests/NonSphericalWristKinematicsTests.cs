@@ -1,5 +1,6 @@
 ﻿using NUnit.Framework;
 using Rhino.Geometry;
+using static Robots.Tests.KinematicsChecks;
 
 namespace Robots.Tests;
 
@@ -15,8 +16,8 @@ class NonSphericalWristKinematicsTests
     [Test]
     public void AbbSolverSelectionUsesGeometry()
     {
-        var spherical = GetRobot(TestRobots.AbbIrb120());
-        var unsupported = GetRobot(TestRobots.AbbNumerical());
+        var spherical = TestRobots.AbbIrb120().GetRobot(0);
+        var unsupported = TestRobots.AbbNumerical().GetRobot(0);
 
         Assert.Multiple(() =>
         {
@@ -26,7 +27,7 @@ class NonSphericalWristKinematicsTests
 
             foreach (var (factory, _, _) in Cases)
             {
-                var robot = GetRobot(factory());
+                var robot = factory().GetRobot(0);
                 Assert.That(robot.Solver, Is.TypeOf<NonSphericalWristKinematics>(), robot.Model);
                 Assert.That(NonSphericalWristKinematics.Supports(robot), Is.True, robot.Model);
                 Assert.That(SphericalWristKinematics.Supports(robot), Is.False, robot.Model);
@@ -60,7 +61,7 @@ class NonSphericalWristKinematicsTests
     {
         foreach (var (factory, seed, _) in Cases)
         {
-            var robot = GetRobot(factory());
+            var robot = factory().GetRobot(0);
             var solver = (NonSphericalWristKinematics)robot.Solver;
             Random random = new(seed);
 
@@ -72,7 +73,7 @@ class NonSphericalWristKinematicsTests
     [Test]
     public void PoWaAxis4BoundaryPathMaintainsConfiguration()
     {
-        var robot = GetRobot(TestRobots.AbbPowa1920());
+        var robot = TestRobots.AbbPowa1920().GetRobot(0);
         JointTarget home = new([0, Math.PI * 0.5, 0, 0, 0, 0]);
         CartesianTarget approach = new(PathPlane(800, -300, 800), motion: Motions.Joint);
         var previous = robot.Kinematics(home);
@@ -101,7 +102,7 @@ class NonSphericalWristKinematicsTests
     [Test]
     public void Axis4ContinuumEnumeratesEverySeededBranch()
     {
-        var robot = GetRobot(TestRobots.AbbPowa1920());
+        var robot = TestRobots.AbbPowa1920().GetRobot(0);
         var solver = (NonSphericalWristKinematics)robot.Solver;
         JointTarget home = new([0, Math.PI * 0.5, 0, 0, 0, 0]);
         CartesianTarget approach = new(PathPlane(800, -300, 800), motion: Motions.Joint);
@@ -145,7 +146,7 @@ class NonSphericalWristKinematicsTests
 
             foreach (var solution in seeded)
             {
-                if (!seededBranches.Any(branch => SamePoseJoints(branch.Joints, solution.Joints, 1e-5)))
+                if (!seededBranches.Any(branch => SameAngles(branch.Joints, solution.Joints, 1e-5)))
                     seededBranches.Add(solution);
             }
         }
@@ -158,7 +159,7 @@ class NonSphericalWristKinematicsTests
             foreach (var branch in seededBranches)
             {
                 Assert.That(
-                    independent.Any(solution => SamePoseJoints(solution.Joints, branch.Joints, 1e-5)),
+                    independent.Any(solution => SameAngles(solution.Joints, branch.Joints, 1e-5)),
                     Is.True,
                     $"Missing branch [{string.Join(", ", branch.Joints)}].");
             }
@@ -190,7 +191,7 @@ class NonSphericalWristKinematicsTests
         {
             int seed = baseSeed * 1000 + 1;
             var system = factory();
-            var robot = GetRobot(system);
+            var robot = system.GetRobot(0);
             var solver = (NonSphericalWristKinematics)robot.Solver;
             Random random = new(seed);
 
@@ -258,18 +259,18 @@ class NonSphericalWristKinematicsTests
     [Test]
     public void ChartPolesRemainSolvable()
     {
-        var robot = GetRobot(TestRobots.AbbPowa1920());
+        var robot = TestRobots.AbbPowa1920().GetRobot(0);
         var solver = (NonSphericalWristKinematics)robot.Solver;
         double[] joints = [0.3, 0.4, 0.5, -0.6, 0, Math.PI];
         var solutions = AssertRoundTrip(robot, solver, joints, joints);
-        Assert.That(solutions.Where(solution => SamePoseJoints(solution.Joints, joints))
+        Assert.That(solutions.Where(solution => SameAngles(solution.Joints, joints, 2e-6))
             .All(solution => !solution.IsNearSingular), Is.True);
     }
 
     [Test]
     public void NearBranchBoundariesRoundTrip()
     {
-        var robot = GetRobot(TestRobots.AbbPowa1920());
+        var robot = TestRobots.AbbPowa1920().GetRobot(0);
         var solver = (NonSphericalWristKinematics)robot.Solver;
         double bendBoundary = Math.Atan2(robot.Joints[3].D, robot.Joints[2].A);
         double[] joints = [0.2, 0.3, bendBoundary + 1e-6, -0.4, 1e-6, 0.7];
@@ -280,7 +281,7 @@ class NonSphericalWristKinematicsTests
     public void ElbowBoundaryIsNotSingular()
     {
         var system = TestRobots.AbbPowa1920();
-        var robot = GetRobot(system);
+        var robot = system.GetRobot(0);
         var solver = (NonSphericalWristKinematics)robot.Solver;
         double bendBoundary = Math.Atan2(robot.Joints[3].D, robot.Joints[2].A);
         double[] joints = [0.2, 0.3, bendBoundary, -0.4, 0.35, 0.7];
@@ -294,9 +295,9 @@ class NonSphericalWristKinematicsTests
         Assert.Multiple(() =>
         {
             Assert.That(errors, Is.Empty);
-            Assert.That(solutions.Any(solution => SamePoseJoints(solution.Joints, joints, 2e-5)), Is.True);
+            Assert.That(solutions.Any(solution => SameAngles(solution.Joints, joints, 2e-5)), Is.True);
             Assert.That(
-                solutions.Where(solution => SamePoseJoints(solution.Joints, joints, 2e-5))
+                solutions.Where(solution => SameAngles(solution.Joints, joints, 2e-5))
                     .All(solution => !solution.IsNearSingular),
                 Is.True);
 
@@ -312,12 +313,12 @@ class NonSphericalWristKinematicsTests
     [Test]
     public void ShoulderContinuumUsesPreviousJoint()
     {
-        var robot = GetRobot(TestRobots.AbbGofa12());
+        var robot = TestRobots.AbbGofa12().GetRobot(0);
         var solver = (NonSphericalWristKinematics)robot.Solver;
         double joint2 = Math.Acos(robot.Joints[2].A / robot.Joints[1].A);
         double[] joints = [0.4, joint2, Math.PI - joint2, -0.2, 0.5, 0.6];
         var solutions = AssertRoundTrip(robot, solver, joints, joints, sourceTolerance: 2e-5);
-        Assert.That(solutions.Where(solution => SamePoseJoints(solution.Joints, joints, 2e-5))
+        Assert.That(solutions.Where(solution => SameAngles(solution.Joints, joints, 2e-5))
             .All(solution => solution.IsNearSingular), Is.True);
     }
 
@@ -327,7 +328,7 @@ class NonSphericalWristKinematicsTests
         foreach (var (factory, _, joint5) in Cases)
         {
             var system = factory();
-            var robot = GetRobot(system);
+            var robot = system.GetRobot(0);
             var solver = (NonSphericalWristKinematics)robot.Solver;
             double[] singular = [0.2, 0.4, 0.5, -0.6, joint5, 0.7];
 
@@ -346,7 +347,7 @@ class NonSphericalWristKinematicsTests
                 string message = $"{robot.Model}, {state}";
                 var solutions = AssertRoundTrip(robot, solver, joints, joints, message, sourceTolerance: 2e-5);
                 var matching = solutions
-                    .Where(solution => SamePoseJoints(solution.Joints, joints, 2e-5))
+                    .Where(solution => SameAngles(solution.Joints, joints, 2e-5))
                     .ToArray();
 
                 var flange = system.Kinematics([new JointTarget(joints)])[0].Planes[^1];
@@ -368,7 +369,7 @@ class NonSphericalWristKinematicsTests
     [Test]
     public void PoWaShoulderBoundaryRoundTrips()
     {
-        var robot = GetRobot(TestRobots.AbbPowa1920());
+        var robot = TestRobots.AbbPowa1920().GetRobot(0);
         var solver = (NonSphericalWristKinematics)robot.Solver;
         const double joint2 = 2.5;
         double combined = Math.PI - Math.Asin(
@@ -377,7 +378,7 @@ class NonSphericalWristKinematicsTests
 
         double[] joints = [0.4, joint2, combined - joint2, -0.2, 0.5, 0.6];
         var solutions = AssertRoundTrip(robot, solver, joints, joints, sourceTolerance: 2e-5);
-        Assert.That(solutions.Where(solution => SamePoseJoints(solution.Joints, joints, 2e-5))
+        Assert.That(solutions.Where(solution => SameAngles(solution.Joints, joints, 2e-5))
             .All(solution => !solution.IsNearSingular), Is.True);
     }
 
@@ -388,7 +389,7 @@ class NonSphericalWristKinematicsTests
     [TestCase(0)]
     public void Axis4BoundaryKeepsMultipleRoot(double offset)
     {
-        var robot = GetRobot(TestRobots.AbbGofa12());
+        var robot = TestRobots.AbbGofa12().GetRobot(0);
         var solver = (NonSphericalWristKinematics)robot.Solver;
         double[] joints = [0.2, 0.4, -0.5, Math.PI - offset, 0.7, -0.4];
         _ = AssertRoundTrip(robot, solver, joints, joints, sourceTolerance: 2e-5);
@@ -399,7 +400,7 @@ class NonSphericalWristKinematicsTests
     {
         foreach (var system in new[] { TestRobots.AbbGofa10(), TestRobots.AbbGofa12() })
         {
-            var robot = GetRobot(system);
+            var robot = system.GetRobot(0);
             var solver = (NonSphericalWristKinematics)robot.Solver;
 
             foreach (double joint4 in new[] { -1e-8, 1e-8 })
@@ -413,7 +414,7 @@ class NonSphericalWristKinematicsTests
     [Test]
     public void Axis4HalfTurnRecoversBranch()
     {
-        var robot = GetRobot(TestRobots.AbbGofa12());
+        var robot = TestRobots.AbbGofa12().GetRobot(0);
         var solver = (NonSphericalWristKinematics)robot.Solver;
         double[] joints = [0.43, -0.39, 0.58, Math.PI - 1e-7, 0.86, -0.97];
         _ = AssertRoundTrip(robot, solver, joints, joints, "seeded", sourceTolerance: 2e-5);
@@ -423,7 +424,7 @@ class NonSphericalWristKinematicsTests
     [Test]
     public void NearAxis4BoundaryRecoversAdditionalBranches()
     {
-        var robot = GetRobot(TestRobots.AbbGofa10());
+        var robot = TestRobots.AbbGofa10().GetRobot(0);
         var solver = (NonSphericalWristKinematics)robot.Solver;
         (double[] Source, double[] Expected)[] cases =
         [
@@ -442,7 +443,7 @@ class NonSphericalWristKinematicsTests
         foreach (var (source, expected) in cases)
         {
             var solutions = AssertRoundTrip(robot, solver, source, previous: null);
-            Assert.That(solutions.Any(solution => SamePoseJoints(solution.Joints, expected, 2e-5)),
+            Assert.That(solutions.Any(solution => SameAngles(solution.Joints, expected, 2e-5)),
                 Is.True, $"Missing the additional branch near joint 4 = {expected[3]}.");
         }
     }
@@ -450,7 +451,7 @@ class NonSphericalWristKinematicsTests
     [Test]
     public void GoFaHalfTurnRecoversBranchWithoutPrevious()
     {
-        var robot = GetRobot(TestRobots.AbbGofa10());
+        var robot = TestRobots.AbbGofa10().GetRobot(0);
         var solver = (NonSphericalWristKinematics)robot.Solver;
         double[] joints =
         [
@@ -521,13 +522,13 @@ class NonSphericalWristKinematicsTests
     public void JointTargetSetsConfigurationAndChecksLimits()
     {
         var system = TestRobots.AbbGofa12();
-        var robot = GetRobot(system);
+        var robot = system.GetRobot(0);
         var solver = (NonSphericalWristKinematics)robot.Solver;
         double[] joints = [-0.4, 0.5, -0.6, 0.7, -0.8, 0.9];
         var target = Forward(robot, joints);
         var candidates = solver.GetSolutions(target, joints, out var errors);
         var expectedConfiguration = candidates
-            .Where(candidate => SamePoseJoints(candidate.Joints, joints))
+            .Where(candidate => SameAngles(candidate.Joints, joints, 2e-6))
             .Min(candidate => candidate.Configuration);
 
         var valid = system.Kinematics([new JointTarget(joints)])[0];
@@ -549,7 +550,7 @@ class NonSphericalWristKinematicsTests
     public void WristConfigurationIgnoresLegalWinding()
     {
         var system = TestRobots.AbbPowa1920();
-        var robot = GetRobot(system);
+        var robot = system.GetRobot(0);
         var solver = (NonSphericalWristKinematics)robot.Solver;
         double[] wound = [0.3, 0.4, 0.5, -0.6, 3.5, 0.7];
         double[] principal = [.. wound];
@@ -579,7 +580,7 @@ class NonSphericalWristKinematicsTests
     [TestCase(true, 1e-9)]
     public void JointBoundariesRoundTrip(bool max, double inset)
     {
-        var robot = GetRobot(TestRobots.AbbGofa12());
+        var robot = TestRobots.AbbGofa12().GetRobot(0);
         var solver = (NonSphericalWristKinematics)robot.Solver;
         var range = robot.Joints[2].Range;
         double joint3 = max ? range.T1 - inset : range.T0 + inset;
@@ -591,12 +592,12 @@ class NonSphericalWristKinematicsTests
     public void EnumeratesOnlyLegalWindings()
     {
         var system = TestRobots.AbbPowa1920();
-        var robot = GetRobot(system);
+        var robot = system.GetRobot(0);
         var solver = (NonSphericalWristKinematics)robot.Solver;
         double[] joints = [0.3, 0.35, 0.55, 0.2, 0.4, 0.25];
         var rawTarget = Forward(robot, joints);
         var candidates = solver.GetSolutions(rawTarget, joints, out var errors);
-        var equivalent = candidates.Where(solution => SamePoseJoints(solution.Joints, joints)).ToArray();
+        var equivalent = candidates.Where(solution => SameAngles(solution.Joints, joints, 2e-6)).ToArray();
         var expectedWindings = EnumerateLegalWindings(robot, joints);
 
         Assert.Multiple(() =>
@@ -632,7 +633,7 @@ class NonSphericalWristKinematicsTests
     public void ForcedConfigurationFiltersOrFallsBack()
     {
         var system = TestRobots.AbbPowa1920();
-        var robot = GetRobot(system);
+        var robot = system.GetRobot(0);
         var solver = (NonSphericalWristKinematics)robot.Solver;
         double[] original =
         [
@@ -667,7 +668,7 @@ class NonSphericalWristKinematicsTests
             candidate.Configuration == expectedConfiguration))
         {
             if (!branches.Any(alternative =>
-                SamePoseJoints(alternative.Joints, candidate.Joints, 2e-5)))
+                SameAngles(alternative.Joints, candidate.Joints, 2e-5)))
             {
                 branches.Add(candidate);
             }
@@ -706,7 +707,7 @@ class NonSphericalWristKinematicsTests
     {
         foreach (var (factory, _, _) in Cases)
         {
-            var robot = GetRobot(factory());
+            var robot = factory().GetRobot(0);
             var solver = (NonSphericalWristKinematics)robot.Solver;
             var target = Transform.Identity;
             target.M03 = 10_000;
@@ -722,7 +723,7 @@ class NonSphericalWristKinematicsTests
 
     static int AssertCompactSelection(RobotSystem system, int seed, int count, double offset = 0.12, bool fullRange = false)
     {
-        var robot = GetRobot(system);
+        var robot = system.GetRobot(0);
         SelectionKinematics solver = new(robot);
         Random random = new(seed);
         int branches = 0;
@@ -831,7 +832,7 @@ class NonSphericalWristKinematicsTests
             Assert.That(errors, Is.Empty, message);
             Assert.That(solutions, Is.Not.Empty, message);
             Assert.That(
-                solutions.Any(solution => SamePoseJoints(solution.Joints, joints, sourceTolerance)),
+                solutions.Any(solution => SameAngles(solution.Joints, joints, sourceTolerance)),
                 Is.True,
                 $"{message}: original branch was not recovered.");
         });
@@ -884,22 +885,9 @@ class NonSphericalWristKinematicsTests
         foreach (var solution in solutions)
         {
             var actual = Forward(robot, solution.Joints);
-            double dx = actual.M03 - target.M03;
-            double dy = actual.M13 - target.M13;
-            double dz = actual.M23 - target.M23;
-            double positionError = Math.Sqrt(dx * dx + dy * dy + dz * dz);
-            double orientationError = 0;
-
-            for (int row = 0; row < 3; row++)
-            {
-                for (int column = 0; column < 3; column++)
-                    orientationError = Math.Max(orientationError, Math.Abs(actual[row, column] - target[row, column]));
-            }
-
             Assert.Multiple(() =>
             {
-                Assert.That(positionError, Is.LessThan(1e-5));
-                Assert.That(orientationError, Is.LessThan(1e-8));
+                AssertPose(target, actual, robot.Model);
 
                 for (int i = 0; i < 6; i++)
                 {
@@ -992,20 +980,6 @@ class NonSphericalWristKinematicsTests
         return transform;
     }
 
-    static bool SamePoseJoints(
-        double[] first,
-        double[] second,
-        double tolerance = 2e-6)
-    {
-        for (int i = 0; i < first.Length; i++)
-        {
-            if (Math.Abs(Math.IEEERemainder(first[i] - second[i], 2 * Math.PI)) > tolerance)
-                return false;
-        }
-
-        return true;
-    }
-
     static bool SameLiftedJoints(double[] first, double[] second, double tolerance = 1e-10)
     {
         for (int i = 0; i < first.Length; i++)
@@ -1015,19 +989,6 @@ class NonSphericalWristKinematicsTests
         }
 
         return true;
-    }
-
-    static double SquaredDifference(double[] first, double[] second)
-    {
-        double difference = 0;
-
-        for (int i = 0; i < first.Length; i++)
-        {
-            double jointDifference = first[i] - second[i];
-            difference += jointDifference * jointDifference;
-        }
-
-        return difference;
     }
 
     static Plane PathPlane(double x, double y, double z) =>
@@ -1069,11 +1030,8 @@ class NonSphericalWristKinematicsTests
 
     static bool SupportsAfter(Action<Joint[]> change)
     {
-        var robot = GetRobot(TestRobots.AbbGofa12());
+        var robot = TestRobots.AbbGofa12().GetRobot(0);
         change(robot.Joints);
         return NonSphericalWristKinematics.Supports(robot);
     }
-
-    static RobotArm GetRobot(RobotSystem system) =>
-        ((IndustrialSystem)system).MechanicalGroups[0].Robot;
 }

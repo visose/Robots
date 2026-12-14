@@ -73,28 +73,25 @@ public static class Val3ProgramFile
     public static void Save(IProgram program, string folder)
     {
         ProgramFile.ValidateFolder(folder);
-        var programCode = ProgramFile.RequireCode(program);
+        var code = ProgramFile.RequireCode(program)[0];
         string programDir = ProgramFile.CreateDirectory(folder, program.Name);
 
-        for (int i = 0; i < programCode.Count; i++)
+        for (int i = 0; i < code.Count; i++)
         {
-            for (int j = 0; j < programCode[i].Count; j++)
+            string name = i switch
             {
-                string name = j switch
-                {
-                    0 => $"{program.Name}.pjx",
-                    1 => $"{program.Name}.dtx",
-                    2 => "start.pgx",
-                    3 => "stop.pgx",
-                    _ => $"{program.Name}_{j - 4:000}.pgx",
-                };
+                0 => $"{program.Name}.pjx",
+                1 => $"{program.Name}.dtx",
+                2 => "start.pgx",
+                3 => "stop.pgx",
+                _ => $"{program.Name}_{i - 4:000}.pgx",
+            };
 
-                ProgramFile.WriteCode(
-                    Path.Combine(programDir, name),
-                    programCode[i][j],
-                    encoding: ProgramFile.Utf8WithBom,
-                    trailingNewline: true);
-            }
+            ProgramFile.WriteCode(
+                Path.Combine(programDir, name),
+                code[i],
+                encoding: ProgramFile.Utf8WithBom,
+                trailingNewline: true);
         }
     }
 }

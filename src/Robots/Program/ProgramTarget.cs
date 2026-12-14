@@ -12,7 +12,7 @@ public class ProgramTarget
     List<Command>? _commands;
 
     public Target Target { get; internal set; }
-    public int Group { get; internal set; }
+    public int Group { get; }
     public IReadOnlyList<Command> Commands { get; private set; }
     internal bool ChangesConfiguration { get; set; }
     internal int LeadingJoint { get; set; }
@@ -52,17 +52,7 @@ public class ProgramTarget
         set;
     }
 
-    public Plane Plane
-    {
-        get
-        {
-            Plane plane = WorldPlane;
-            Plane framePlane = GetFramePlane(SystemTarget);
-
-            plane.InverseOrient(ref framePlane);
-            return plane;
-        }
-    }
+    public Plane Plane => ToTargetPlane(WorldPlane, SystemTarget);
 
     public bool ForcedConfiguration
     {
@@ -137,48 +127,35 @@ public class ProgramTarget
             prevPlane = toolPlane;
         }
 
-        Plane framePlane = GetFramePlane(prevTarget.SystemTarget);
-
-        prevPlane.InverseOrient(ref framePlane);
-        return prevPlane;
+        return ToTargetPlane(prevPlane, prevTarget.SystemTarget);
     }
 
     internal Plane ToTargetPlane(Plane worldPlane, SystemTarget systemTarget)
     {
-        Plane plane = worldPlane;
         var framePlane = GetFramePlane(systemTarget);
-        plane.InverseOrient(ref framePlane);
-        return plane;
+        worldPlane.InverseOrient(ref framePlane);
+        return worldPlane;
     }
 
     internal Target Lerp(ProgramTarget prevTarget, RobotSystem robot, double t, double start, double end)
     {
-        int robotJointCount = robot.GetRobotJointCount(Group);
+        double[] external = [];
 
-        var currentJoints = _kinematics?.Joints;
-        var prevJoints = prevTarget.Kinematics.Joints;
-
-        currentJoints ??= robot.GetInterpolationJoints(Group, Target);
-
-        double[] allJoints = JointTarget.Lerp(prevJoints, currentJoints, t, start, end);
-        double[] external = robot.GetInterpolationExternal(Group, Target, allJoints);
-
-        if (IsJointMotion)
+        if (IsJointMotion || Target.External.Length > 0)
         {
-            var joints = allJoints.Length == robotJointCount
-                ? allJoints
-                : allJoints[..robotJointCount];
+            var current = _kinematics?.Joints ?? robot.GetInterpolationJoints(Group, Target);
+            var joints = JointTarget.Lerp(prevTarget.Kinematics.Joints, current, t, start, end);
+            external = robot.GetInterpolationExternal(Group, Target, joints);
 
-            return new JointTarget(joints, Target, external);
+            if (IsJointMotion)
+            {
+                int count = robot.GetRobotJointCount(Group);
+                return new JointTarget(joints.Length == count ? joints : joints[..count], Target, external);
+            }
         }
-        else
-        {
-            Plane prevPlane = GetPrevPlane(prevTarget);
-            Plane plane = robot.CartesianLerp(prevPlane, Plane, t, start, end);
-            CartesianTarget target = new(plane, Target, motion: Motions.Linear, external: external);
 
-            return target;
-        }
+        var plane = robot.CartesianLerp(GetPrevPlane(prevTarget), Plane, t, start, end);
+        return new CartesianTarget(plane, Target, motion: Motions.Linear, external: external);
     }
 
     internal void SetTargetKinematics(KinematicSolution kinematics, Program program, ProgramTarget? prevTarget)
@@ -213,8 +190,8 @@ public class ProgramTarget
         if (CoupledPlaneIndex < 0)
             throw new InvalidOperationException($"Coupled frame in target {Index} has not been validated.");
 
-        var planes = systemTarget.Planes;
-        Plane coupledPlane = planes[CoupledPlaneIndex];
+        var coupled = systemTarget.ProgramTargets[Target.Frame.CoupledMechanicalGroup];
+        var coupledPlane = coupled.Kinematics.Planes[CoupledPlaneIndex];
         framePlane.Orient(ref coupledPlane);
         return framePlane;
     }

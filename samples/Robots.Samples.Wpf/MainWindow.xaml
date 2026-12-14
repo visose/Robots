@@ -45,7 +45,7 @@
         </hx:Viewport3DX>
 
         <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="5">
-            <ToggleButton Width="50" Margin="5,0" Content="Play" IsChecked="{Binding IsPlaying}"/>
+            <ToggleButton Width="50" Margin="5,0" Content="Play" IsEnabled="{Binding CanPlay}" IsChecked="{Binding IsPlaying}"/>
             <Slider Name="slider" Width="500" Orientation="Horizontal" Value="{Binding Time}" Minimum="0" Maximum="100" TickPlacement="BottomRight" TickFrequency="10" IsSnapToTickEnabled="False"/>
         </StackPanel>
 

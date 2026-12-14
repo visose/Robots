@@ -58,23 +58,21 @@ public class Program : IProgram
     readonly HashSet<string> _uniqueErrors = [];
     readonly List<string> _warnings = [];
     readonly List<string> _errors = [];
-    readonly List<int> _multiFileIndices = [];
     readonly List<TargetProperty> _attributes = [];
     readonly List<Command> _initCommands;
-    readonly List<MotionSegment> _motionSegments = [];
     readonly SystemTarget[] _targets;
 
     public string Name { get; }
     public RobotSystem RobotSystem { get; }
     public IReadOnlyList<SystemTarget> Targets { get; }
-    public IReadOnlyList<int> MultiFileIndices { get; }
+    public IReadOnlyList<int> MultiFileIndices { get; } = [];
     public IReadOnlyList<TargetProperty> Attributes { get; }
     public IReadOnlyList<Command> InitCommands { get; }
     public IReadOnlyList<string> Warnings { get; }
     public IReadOnlyList<string> Errors { get; }
     public List<List<List<string>>>? Code { get; }
     public double Duration { get; internal set; }
-    internal IReadOnlyList<MotionSegment> MotionSegments => _motionSegments;
+    internal IReadOnlyList<MotionSegment> MotionSegments { get; } = [];
 
     public IMeshPoser? MeshPoser { get; set; }
     public SimulationPose CurrentSimulationPose => _simulation?.CurrentSimulationPose
@@ -87,7 +85,6 @@ public class Program : IProgram
         RobotSystem = robotSystem;
         Name = name;
         _initCommands = initCommands?.Flatten().ToList() ?? [];
-        MultiFileIndices = _multiFileIndices.AsReadOnly();
         Attributes = _attributes.AsReadOnly();
         InitCommands = _initCommands.AsReadOnly();
         Warnings = _warnings.AsReadOnly();
@@ -105,11 +102,10 @@ public class Program : IProgram
         {
             ProgramMotionPlanner motionPlanner = new(this, targets, stepSize);
 
-            if (motionPlanner.Keyframes.Count > 0)
-            {
-                _motionSegments.AddRange(motionPlanner.Segments);
-                _simulation = new(this, motionPlanner.Keyframes[0], _motionSegments);
-            }
+            MotionSegments = motionPlanner.Segments;
+
+            if (motionPlanner.FirstKeyframe is { } first)
+                _simulation = new(this, first, motionPlanner.LastKeyframe);
 
             targets = motionPlanner.FixedTargets;
         }
@@ -121,7 +117,7 @@ public class Program : IProgram
         _targets = [.. targets];
         Targets = Array.AsReadOnly(_targets);
 
-        _multiFileIndices.AddRange(FixMultiFileIndices(multiFileIndices, _targets.Length));
+        MultiFileIndices = FixMultiFileIndices(multiFileIndices, _targets.Length);
 
         if (Errors.Count == 0)
         {
@@ -253,7 +249,7 @@ public class Program : IProgram
 
         for (int index = 0; index < targetCount; index++)
         {
-            List<ProgramTarget> groupTargets = new(targets.Length);
+            var groupTargets = new ProgramTarget[targets.Length];
 
             for (int group = 0; group < targets.Length; group++)
             {
@@ -265,7 +261,7 @@ public class Program : IProgram
                     return systemTargets;
                 }
 
-                groupTargets.Add(new(target, group));
+                groupTargets[group] = new(target, group);
             }
 
             systemTargets.Add(new(groupTargets, index));
@@ -274,25 +270,22 @@ public class Program : IProgram
         return systemTargets;
     }
 
-    List<int> FixMultiFileIndices(IReadOnlyList<int>? multiFileIndices, int targetCount)
+    IReadOnlyList<int> FixMultiFileIndices(IReadOnlyList<int>? multiFileIndices, int targetCount)
     {
-        if (Errors.Count != 0)
+        if (Errors.Count != 0 || multiFileIndices is null or { Count: 0 })
             return [0];
 
-        var indices = multiFileIndices?.ToList() ?? [0];
+        SortedSet<int> indices = [0];
 
-        int startCount = indices.Count;
-        indices = [.. indices.Where(i => i >= 0 && i < targetCount).Distinct()];
+        foreach (int index in multiFileIndices)
+        {
+            if (index < 0 || index >= targetCount)
+                AddWarning("Multi-file index was outside the target range.");
+            else
+                _ = indices.Add(index);
+        }
 
-        if (startCount > indices.Count)
-            AddWarning("Multi-file index was outside the target range.");
-
-        indices.Sort();
-
-        if (indices.Count == 0 || indices[0] != 0)
-            indices.Insert(0, 0);
-
-        return indices;
+        return [.. indices];
     }
 
     internal (int Start, int End) GetTargetRange(int file)
@@ -350,10 +343,9 @@ public class Program : IProgram
 
     public override string ToString()
     {
-        int seconds = (int)Duration;
-        int milliseconds = (int)((Duration - seconds) * 1000);
-        string format = @"hh\:mm\:ss";
-        TimeSpan span = new(0, 0, 0, seconds, milliseconds);
-        return $"Program ({Name} with {Targets.Count} targets and {span.Text(format)} (h:m:s) long)";
+        double hours = Floor(Duration / 3600);
+        double minutes = Floor(Duration % 3600 / 60);
+        double seconds = Floor(Duration % 60);
+        return $"Program ({Name} with {Targets.Count} targets and {hours:00}:{minutes:00}:{seconds:00} (h:m:s) long)";
     }
 }

@@ -1,6 +1,5 @@
 ﻿using System.Xml.Linq;
 using Rhino.FileIO;
-using Rhino.Geometry;
 
 namespace Robots;
 
@@ -22,8 +21,7 @@ static class TargetAttributeParser
         var centroid = mass.ToPointOrNull();
         bool useController = element.GetBoolOrDefault("useController");
         int? number = element.GetIntOrNull("number");
-        Mesh mesh = MeshIO.GetToolMesh(document, name);
-        Mesh collisionMesh = MeshIO.GetToolCollisionMesh(document, name, mesh);
+        var (mesh, collisionMesh) = new MeshIO(document).GetToolMeshes(name);
         return new(plane, name, weight, centroid, mesh, useController: useController, number: number, collisionMesh: collisionMesh);
     }
 

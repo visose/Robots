@@ -4,10 +4,30 @@ namespace Robots;
 
 static class ProgramFile
 {
+    static readonly Encoding Utf8 = new UTF8Encoding(false);
     public static Encoding Utf8WithBom { get; } = new UTF8Encoding(true);
 
-    public static List<List<List<string>>> RequireCode(IProgram program) =>
-        program.Code ?? throw new InvalidOperationException("Program code was not generated.");
+    public static List<List<List<string>>> RequireCode(IProgram program, int groupCount = 1, int? filesPerGroup = null)
+    {
+        var code = program.Code ?? throw new InvalidOperationException("Program code was not generated.");
+
+        if (!Program.IsValidIdentifier(program.Name, out string error))
+            throw new ArgumentException($"Program {error}", nameof(program));
+
+        if (code.Count != groupCount)
+            throw new InvalidOperationException($"Expected {groupCount} program group(s), found {code.Count}.");
+
+        for (int i = 0; i < code.Count; i++)
+        {
+            if (code[i].Count == 0)
+                throw new InvalidOperationException($"Program group {i} contains no files.");
+
+            if (filesPerGroup is int expected && code[i].Count != expected)
+                throw new InvalidOperationException($"Expected {expected} file(s) in program group {i}, found {code[i].Count}.");
+        }
+
+        return code;
+    }
 
     public static void ValidateFolder(string folder) => ArgumentException.ThrowIfNullOrWhiteSpace(folder);
 
@@ -33,12 +53,20 @@ static class ProgramFile
         Encoding? encoding = null,
         bool trailingNewline = false)
     {
-        string text = string.Join(lineEnding, code);
+        using StreamWriter writer = new(file, false, encoding ?? Utf8, 4096);
+        bool first = true;
+
+        foreach (var line in code)
+        {
+            if (!first)
+                writer.Write(lineEnding);
+
+            writer.Write(line);
+            first = false;
+        }
 
         if (trailingNewline)
-            text += lineEnding;
-
-        WriteText(file, text, encoding);
+            writer.Write(lineEnding);
     }
 }
 
@@ -47,7 +75,7 @@ public static class PythonProgramFile
     public static void Save(IProgram program, string folder)
     {
         ProgramFile.ValidateFolder(folder);
-        var code = ProgramFile.RequireCode(program);
+        var code = ProgramFile.RequireCode(program, filesPerGroup: 1);
         string file = Path.Combine(folder, $"{program.Name}.py");
         ProgramFile.WriteCode(file, code[0][0], "\n");
     }

@@ -102,31 +102,8 @@ static class GeneralizedEigenvalues
             b[l * order + l] += reflector;
             double rho = reflector * b[l * order + l];
 
-            for (int j = next; j < order; j++)
-            {
-                double product = 0;
-
-                for (int i = l; i < order; i++)
-                    product += b[i * order + l] * b[i * order + j];
-
-                product = -product / rho;
-
-                for (int i = l; i < order; i++)
-                    b[i * order + j] += product * b[i * order + l];
-            }
-
-            for (int j = 0; j < order; j++)
-            {
-                double product = 0;
-
-                for (int i = l; i < order; i++)
-                    product += b[i * order + l] * a[i * order + j];
-
-                product = -product / rho;
-
-                for (int i = l; i < order; i++)
-                    a[i * order + j] += product * b[i * order + l];
-            }
+            ApplyReflector(b, b, order, l, next, rho);
+            ApplyReflector(a, b, order, l, 0, rho);
 
             b[l * order + l] = -scale * reflector;
 
@@ -147,57 +124,50 @@ static class GeneralizedEigenvalues
                 if (scale == 0)
                     continue;
 
-                double u1 = a[l * order + k] / scale;
-                double u2 = a[next * order + k] / scale;
-                double reflector = SignedMagnitude(Sqrt(u1 * u1 + u2 * u2), u1);
-                double v1 = -(u1 + reflector) / reflector;
-                double v2 = -u2 / reflector;
-                u2 = v2 / v1;
-
-                for (int j = k; j < order; j++)
-                {
-                    double product = a[l * order + j] + u2 * a[next * order + j];
-                    a[l * order + j] += product * v1;
-                    a[next * order + j] += product * v2;
-                }
-
+                PairReflection left = new(a[l * order + k], a[next * order + k], scale);
+                left.ApplyRows(a, order, l, k, order);
                 a[next * order + k] = 0;
-
-                for (int j = l; j < order; j++)
-                {
-                    double product = b[l * order + j] + u2 * b[next * order + j];
-                    b[l * order + j] += product * v1;
-                    b[next * order + j] += product * v2;
-                }
+                left.ApplyRows(b, order, l, l, order);
 
                 scale = Abs(b[next * order + next]) + Abs(b[next * order + l]);
 
                 if (scale == 0)
                     continue;
 
-                u1 = b[next * order + next] / scale;
-                u2 = b[next * order + l] / scale;
-                reflector = SignedMagnitude(Sqrt(u1 * u1 + u2 * u2), u1);
-                v1 = -(u1 + reflector) / reflector;
-                v2 = -u2 / reflector;
-                u2 = v2 / v1;
-
-                for (int i = 0; i <= next; i++)
-                {
-                    double product = b[i * order + next] + u2 * b[i * order + l];
-                    b[i * order + next] += product * v1;
-                    b[i * order + l] += product * v2;
-                }
-
+                PairReflection right = new(b[next * order + next], b[next * order + l], scale);
+                right.ApplyColumns(b, order, l, 0, next + 1);
                 b[next * order + l] = 0;
-
-                for (int i = 0; i < order; i++)
-                {
-                    double product = a[i * order + next] + u2 * a[i * order + l];
-                    a[i * order + next] += product * v1;
-                    a[i * order + l] += product * v2;
-                }
+                right.ApplyColumns(a, order, l, 0, order);
             }
+        }
+    }
+
+    // Accumulate the same column dot products in row order to read each row contiguously.
+    static void ApplyReflector(Span<double> matrix, ReadOnlySpan<double> b, int order, int column, int start, double rho)
+    {
+        int width = order - start;
+        Span<double> products = stackalloc double[width];
+        products.Clear();
+
+        for (int i = column; i < order; i++)
+        {
+            double factor = b[i * order + column];
+            var row = matrix.Slice(i * order + start, width);
+
+            for (int j = 0; j < width; j++)
+                products[j] += factor * row[j];
+        }
+
+        for (int j = 0; j < width; j++)
+            products[j] = -products[j] / rho;
+
+        for (int i = column; i < order; i++)
+        {
+            double factor = b[i * order + column];
+            var row = matrix.Slice(i * order + start, width);
+
+            for (int j = 0; j < width; j++)
+                row[j] += products[j] * factor;
         }
     }
 
@@ -298,22 +268,9 @@ static class GeneralizedEigenvalues
         {
             b[l * order + l] = 0;
             double scale = Abs(a[l * order + l]) + Abs(a[l1 * order + l]);
-            double u1 = a[l * order + l] / scale;
-            double u2 = a[l1 * order + l] / scale;
-            double reflector = SignedMagnitude(Sqrt(u1 * u1 + u2 * u2), u1);
-            double v1 = -(u1 + reflector) / reflector;
-            double v2 = -u2 / reflector;
-            u2 = v2 / v1;
-
-            for (int j = l; j <= lastColumn; j++)
-            {
-                double product = a[l * order + j] + u2 * a[l1 * order + j];
-                a[l * order + j] += product * v1;
-                a[l1 * order + j] += product * v2;
-                product = b[l * order + j] + u2 * b[l1 * order + j];
-                b[l * order + j] += product * v1;
-                b[l1 * order + j] += product * v2;
-            }
+            PairReflection left = new(a[l * order + l], a[l1 * order + l], scale);
+            left.ApplyRows(a, order, l, l, lastColumn + 1);
+            left.ApplyRows(b, order, l, l, lastColumn + 1);
 
             if (l != 0)
                 a[l * order + l - 1] = -a[l * order + l - 1];
@@ -450,22 +407,9 @@ static class GeneralizedEigenvalues
                 if (scale == 0)
                     goto CheckConvergence;
 
-                double u1 = a1 / scale;
-                double u2 = a2 / scale;
-                double reflector = SignedMagnitude(Sqrt(u1 * u1 + u2 * u2), u1);
-                double v1 = -(u1 + reflector) / reflector;
-                double v2 = -u2 / reflector;
-                u2 = v2 / v1;
-
-                for (int j = km1; j <= lastColumn; j++)
-                {
-                    double product = a[k * order + j] + u2 * a[k1 * order + j];
-                    a[k * order + j] += product * v1;
-                    a[k1 * order + j] += product * v2;
-                    product = b[k * order + j] + u2 * b[k1 * order + j];
-                    b[k * order + j] += product * v1;
-                    b[k1 * order + j] += product * v2;
-                }
+                PairReflection left = new(a1, a2, scale);
+                left.ApplyRows(a, order, k, km1, lastColumn + 1);
+                left.ApplyRows(b, order, k, km1, lastColumn + 1);
 
                 if (k != l)
                     a[k1 * order + km1] = 0;
@@ -548,23 +492,9 @@ static class GeneralizedEigenvalues
             if (pairScale == 0)
                 continue;
 
-            double pairU1 = b[k1 * order + k1] / pairScale;
-            double pairU2 = b[k1 * order + k] / pairScale;
-            double pairReflector = SignedMagnitude(Sqrt(pairU1 * pairU1 + pairU2 * pairU2), pairU1);
-            double pairV1 = -(pairU1 + pairReflector) / pairReflector;
-            double pairV2 = -pairU2 / pairReflector;
-            pairU2 = pairV2 / pairV1;
-
-            for (int i = lowerBound; i <= rowEnd; i++)
-            {
-                double product = a[i * order + k1] + pairU2 * a[i * order + k];
-                a[i * order + k1] += product * pairV1;
-                a[i * order + k] += product * pairV2;
-                product = b[i * order + k1] + pairU2 * b[i * order + k];
-                b[i * order + k1] += product * pairV1;
-                b[i * order + k] += product * pairV2;
-            }
-
+            PairReflection right = new(b[k1 * order + k1], b[k1 * order + k], pairScale);
+            right.ApplyColumns(a, order, k, lowerBound, rowEnd + 1);
+            right.ApplyColumns(b, order, k, lowerBound, rowEnd + 1);
             b[k1 * order + k] = 0;
         }
 
@@ -624,7 +554,7 @@ static class GeneralizedEigenvalues
             {
                 a1 = a[previous * order + previous];
                 a2 = a[en * order + previous];
-                ApplyRealLeftTransformation(order, previous, en, a1, a2, a, b);
+                ApplyRealLeftTransformation(order, previous, a1, a2, a, b);
                 StoreRealPair(order, previous, en, a, b, alphaReal, alphaImaginary, beta);
                 skipConjugate = true;
                 continue;
@@ -709,7 +639,9 @@ static class GeneralizedEigenvalues
                 }
             }
 
-            ApplyRealRightTransformation(order, previous, en, a1, a2, a, b);
+            PairReflection right = new(a1, a2, Abs(a1) + Abs(a2));
+            right.ApplyColumns(a, order, previous, 0, en + 1);
+            right.ApplyColumns(b, order, previous, 0, en + 1);
 
             if (bn != 0)
             {
@@ -724,7 +656,7 @@ static class GeneralizedEigenvalues
                     a2 = a[en * order + previous];
                 }
 
-                ApplyRealLeftTransformation(order, previous, en, a1, a2, a, b);
+                ApplyRealLeftTransformation(order, previous, a1, a2, a, b);
             }
 
             StoreRealPair(order, previous, en, a, b, alphaReal, alphaImaginary, beta);
@@ -732,38 +664,9 @@ static class GeneralizedEigenvalues
         }
     }
 
-    static void ApplyRealRightTransformation(
-        int order,
-        int previous,
-        int current,
-        double a1,
-        double a2,
-        Span<double> a,
-        Span<double> b)
-    {
-        double scale = Abs(a1) + Abs(a2);
-        double u1 = a1 / scale;
-        double u2 = a2 / scale;
-        double reflector = SignedMagnitude(Sqrt(u1 * u1 + u2 * u2), u1);
-        double v1 = -(u1 + reflector) / reflector;
-        double v2 = -u2 / reflector;
-        u2 = v2 / v1;
-
-        for (int i = 0; i <= current; i++)
-        {
-            double product = a[i * order + current] + u2 * a[i * order + previous];
-            a[i * order + current] += product * v1;
-            a[i * order + previous] += product * v2;
-            product = b[i * order + current] + u2 * b[i * order + previous];
-            b[i * order + current] += product * v1;
-            b[i * order + previous] += product * v2;
-        }
-    }
-
     static void ApplyRealLeftTransformation(
         int order,
         int previous,
-        int current,
         double a1,
         double a2,
         Span<double> a,
@@ -774,22 +677,9 @@ static class GeneralizedEigenvalues
         if (scale == 0)
             return;
 
-        double u1 = a1 / scale;
-        double u2 = a2 / scale;
-        double reflector = SignedMagnitude(Sqrt(u1 * u1 + u2 * u2), u1);
-        double v1 = -(u1 + reflector) / reflector;
-        double v2 = -u2 / reflector;
-        u2 = v2 / v1;
-
-        for (int j = previous; j < order; j++)
-        {
-            double product = a[previous * order + j] + u2 * a[current * order + j];
-            a[previous * order + j] += product * v1;
-            a[current * order + j] += product * v2;
-            product = b[previous * order + j] + u2 * b[current * order + j];
-            b[previous * order + j] += product * v1;
-            b[current * order + j] += product * v2;
-        }
+        PairReflection left = new(a1, a2, scale);
+        left.ApplyRows(a, order, previous, previous, order);
+        left.ApplyRows(b, order, previous, previous, order);
     }
 
     static void StoreRealPair(
@@ -978,6 +868,49 @@ static class GeneralizedEigenvalues
             beta[index] = bn * denominator;
             alphaReal[index] = an * (tr * dr + ti * di) / denominator;
             alphaImaginary[index] = an * imaginaryNumerator / denominator;
+        }
+    }
+
+    // A two-element Householder transformation. Right transformations act on columns in reverse order.
+    readonly struct PairReflection
+    {
+        readonly double _u2;
+        readonly double _v1;
+        readonly double _v2;
+
+        public PairReflection(double first, double second, double scale)
+        {
+            double u1 = first / scale;
+            double u2 = second / scale;
+            double reflector = SignedMagnitude(Sqrt(u1 * u1 + u2 * u2), u1);
+            _v1 = -(u1 + reflector) / reflector;
+            _v2 = -u2 / reflector;
+            _u2 = _v2 / _v1;
+        }
+
+        public void ApplyRows(Span<double> matrix, int order, int row, int start, int end)
+        {
+            var first = matrix.Slice(row * order + start, end - start);
+            var second = matrix.Slice((row + 1) * order + start, end - start);
+
+            for (int i = 0; i < first.Length; i++)
+                Apply(ref first[i], ref second[i]);
+        }
+
+        public void ApplyColumns(Span<double> matrix, int order, int column, int start, int end)
+        {
+            for (int i = start; i < end; i++)
+            {
+                int index = i * order + column;
+                Apply(ref matrix[index + 1], ref matrix[index]);
+            }
+        }
+
+        void Apply(ref double first, ref double second)
+        {
+            double product = first + _u2 * second;
+            first += product * _v1;
+            second += product * _v2;
         }
     }
 

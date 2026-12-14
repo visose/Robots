@@ -10,49 +10,56 @@ namespace Robots.Grasshopper;
 
 public class LibraryParam : GH_ValueList
 {
-    // static 
-
     internal static bool IsConnected(GH_Component component, [NotNullWhen(true)] out LibraryParam? libraryParam)
     {
-        var sources = component.Params.First().Sources;
+        var sources = component.Params.Input[0].Sources;
         libraryParam = sources.OfType<LibraryParam>().FirstOrDefault();
         return libraryParam is not null;
     }
 
-    internal static bool CreateIfEmpty(GH_Document document, GH_Component component, ElementType type, string? selected = null)
+    internal static bool CreateIfEmpty(GH_Document document, GH_Component component, ElementType type)
     {
-        var inputParam = component.Params.First();
+        var inputParam = component.Params.Input[0];
 
         if (inputParam.SourceCount > 0 || inputParam is Param_String { PersistentDataCount: > 0 })
             return false;
 
-        LibraryParam libraryParam = new()
-        {
-            _type = type
-        };
-
-        if (selected is not null)
-        {
-            GH_ValueListItem selectedItem = new(selected, $"\"{selected}\"")
-            {
-                Selected = true
-            };
-
-            libraryParam.ListItems.Add(selectedItem);
-        }
-
-        libraryParam.Update();
+        LibraryParam libraryParam = new() { _type = type };
         ValueListUtil.AddNearComponent(document, component, inputParam, libraryParam, -240, -21);
         return true;
     }
 
-    public LibraryParam() : base()
+    internal static bool UpgradeLegacy(GH_Document document, LoadRobotSystem component)
+    {
+        var input = component.Params.Input[0];
+
+        // Old loaders generated a dedicated dropdown of quoted robot names.
+        if (input.Sources is not [GH_ValueList previous] || previous.GetType() != typeof(GH_ValueList)
+            || previous.Recipients.Count != 1 || previous.ListMode != GH_ValueListMode.DropDown
+            || previous.ListItems.Count == 0 || previous.ListItems.Any(item => item.Expression != $"\"{item.Name}\""))
+        {
+            return false;
+        }
+
+        LibraryParam replacement = new() { _type = ElementType.RobotSystem, NickName = previous.NickName };
+        replacement.Attributes.Pivot = previous.Attributes.Pivot;
+
+        if (previous.SelectedItems.FirstOrDefault() is { } selected)
+            replacement.ListItems.Add(new(selected.Name, selected.Expression) { Selected = true });
+
+        if (!document.AddObject(replacement, false))
+            return false;
+
+        input.ReplaceSource(previous, replacement);
+        _ = document.RemoveObject(previous, false);
+        return true;
+    }
+
+    public LibraryParam()
     {
         CreateAttributes();
         ListItems.Clear();
     }
-
-    // instance
 
     ElementType _type;
     public override string Name => "Robots Library";
@@ -115,10 +122,10 @@ public class LibraryParam : GH_ValueList
                 : e.Message;
 
             _ = MessageBox.Show($"Error loading the Robot library\n\n{message}", MessageBoxType.Error);
-            list = new(1);
+            list = [];
         }
 
-        if (list.SequenceEqual(ListItems.Select(i => ((GH_String)i.Value).Value)))
+        if (list.SequenceEqual(ListItems.Select(i => i.Name)))
             return;
 
         ListItems.Clear();
@@ -140,6 +147,6 @@ public class LibraryParam : GH_ValueList
             ListItems.Add(new(name, $"\"{name}\""));
 
         if (ListItems.Count > 0)
-            ListItems[Math.Min(selectedIndex, ListItems.Count - 1)].Selected = true;
+            ListItems[selectedIndex].Selected = true;
     }
 }

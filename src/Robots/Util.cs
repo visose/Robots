@@ -30,12 +30,12 @@ static class Util
         return double.IsFinite(value) ? value : throw new ArgumentException(message, name);
     }
 
-    public static T CheckFinite<T>(T values, string name, string message) where T : IReadOnlyList<double>
+    public static double[] CheckFinite(double[] values, string name, Func<int, string> message)
     {
-        for (int i = 0; i < values.Count; i++)
+        for (int i = 0; i < values.Length; i++)
         {
             if (!double.IsFinite(values[i]))
-                throw new ArgumentException(message, name);
+                throw new ArgumentException(message(i), name);
         }
 
         return values;
@@ -70,25 +70,10 @@ static class Util
         public string Text() => value.ToString(CultureInfo.InvariantCulture);
     }
 
-    extension(TimeSpan value)
-    {
-        public string Text(string format) => value.ToString(format, CultureInfo.InvariantCulture);
-    }
-
     // Collection
 
     extension<T>(IReadOnlyList<T> array)
     {
-        public List<K> MapToList<K>(Func<T, K> projection)
-        {
-            List<K> result = new(array.Count);
-
-            for (int i = 0; i < array.Count; i++)
-                result.Add(projection(array[i]));
-
-            return result;
-        }
-
         public K[] Map<K>(Func<T, K> projection)
         {
             var result = new K[array.Count];

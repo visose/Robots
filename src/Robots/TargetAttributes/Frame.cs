@@ -44,7 +44,32 @@ public class Frame : TargetProperty, IEquatable<Frame>
             ArgumentOutOfRangeException.ThrowIfLessThan(number.Value, 1, nameof(number));
     }
 
-    public override int GetHashCode() => Plane.GetHashCode();
+    internal string? ValidateCoupling(RobotSystem system, int group, out int planeIndex)
+    {
+        planeIndex = -1;
+
+        if (!IsCoupled)
+            return CoupledMechanism == -1 ? null : "has a coupled mechanism set but no mechanical group.";
+
+        if (system is not IndustrialSystem industrial)
+            return "is coupled, but this robot system does not support frame coupling.";
+
+        if (CoupledMechanicalGroup >= industrial.MechanicalGroups.Count)
+            return "is set to couple a nonexistent mechanical group.";
+
+        if (CoupledMechanism == -1 && CoupledMechanicalGroup == group)
+            return "is set to couple the robot to itself.";
+
+        var coupled = industrial.MechanicalGroups[CoupledMechanicalGroup];
+
+        if (CoupledMechanism >= coupled.Externals.Length)
+            return "is set to couple a nonexistent mechanism.";
+
+        planeIndex = coupled.FlangePlaneIndex(CoupledMechanism);
+        return null;
+    }
+
+    public override int GetHashCode() => HashCode.Combine(Plane, CoupledMechanism, CoupledMechanicalGroup, UseController, Number, _name);
     public override bool Equals(object? obj) => obj is Frame other && Equals(other);
 
     public bool Equals(Frame? other)

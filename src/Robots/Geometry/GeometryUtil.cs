@@ -461,7 +461,8 @@ static class GeometryUtil
     {
         public void InverseOrient(ref Plane b)
         {
-            _ = a.Transform(b.ToInverseTransform());
+            if (b != Plane.WorldXY)
+                _ = a.Transform(b.ToInverseTransform());
         }
 
         public void Orient(ref Plane b)
@@ -687,10 +688,10 @@ static class GeometryUtil
         return double.IsNaN(t) ? 0 : t;
     }
 
-    static double[] CheckNumbers(double[] numbers, int length)
+    internal static double[] CheckNumbers(double[] numbers, int length)
     {
         ArgumentOutOfRangeException.ThrowIfNotEqual(numbers.Length, length, nameof(numbers));
-        return CheckFinite(numbers, nameof(numbers), "Numbers must be finite.");
+        return CheckFinite(numbers, nameof(numbers), _ => "Numbers must be finite.");
     }
 
     static Vector6d CheckFiniteEuler(Vector6d vector, string name)

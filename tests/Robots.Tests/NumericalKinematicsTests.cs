@@ -49,6 +49,24 @@ public class NumericalKinematicsTests
     }
 
     [Test]
+    public void RankDeficientJacobianReportsSingularityWithoutInvalidJoints()
+    {
+        var robot = TestRobots.PostProcessorRobot(Manufacturers.ABB, 6, io: "<IO/>").GetRobot(0);
+        NumericalKinematics solver = new(robot);
+        CartesianTarget target = new(Plane.WorldXY.WithOrigin(100, 0, 0));
+        double[] previous = new double[6];
+
+        var solution = solver.Solve(target, new(previous), null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(solution.Errors, Does.Contain("Target near singularity."));
+            Assert.That(solution.Joints, Has.All.Matches<double>(double.IsFinite));
+            Assert.That(previous, Is.EqualTo(new double[6]));
+        });
+    }
+
+    [Test]
     public void NumericalIkSupportsCartesianJointMotion()
     {
         var robot = TestRobots.AbbNumerical();

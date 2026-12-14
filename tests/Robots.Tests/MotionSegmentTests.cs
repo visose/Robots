@@ -6,6 +6,17 @@ namespace Robots.Tests;
 
 class MotionSegmentTests
 {
+    [Test]
+    public void ExcessiveSamplingCannotSilentlySkipLinearMotion()
+    {
+        var robot = TestRobots.AbbIrb120();
+        CartesianTarget start = new(Plane.WorldYZ.WithOrigin(300, 200, 610), RobotConfigurations.Wrist);
+        CartesianTarget end = new(Plane.WorldYZ.WithOrigin(300, -200, 610), motion: Motions.Linear);
+
+        _ = Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new Program("TinyStep", robot, [TestRobots.Toolpath(start, end)], stepSize: 1e-12));
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public void FlybyInMovingFrameClosesAtBothBoundaries(bool movesRobot)
@@ -67,15 +78,16 @@ class MotionSegmentTests
         });
     }
 
-    [TestCase(false, 10)]
-    [TestCase(true, 20)]
-    public void CollisionDivisionsUseLinearUnitsForPrismaticJoints(bool flyby, int expected)
+    // Each fly-by leg fits in an int at 8e-7, but their sum overflows.
+    [TestCase(false, 10, 1e-12)]
+    [TestCase(true, 20, 8e-7)]
+    public void PrismaticCollisionDivisionsUseLinearUnitsAndRejectOverflow(bool flyby, int expected, double tinyStep)
     {
         var robot = TestRobots.AbbIrb120WithCustomExternal();
         double[] joints = [0.3, 1.1, 0.4, -0.5, 0.7, 0.6];
         Program program = new("P", robot, [TestRobots.Toolpath(
             new JointTarget(joints, external: [0]),
-            new JointTarget(joints, zone: new Zone(flyby ? 10 : 0), external: [1000]),
+            new JointTarget(joints, zone: new(flyby ? 10 : 0), external: [1000]),
             new JointTarget(joints, external: [0]))]);
 
         Assert.That(program.Errors, Is.Empty);
@@ -84,6 +96,7 @@ class MotionSegmentTests
             : new(program.Targets[0], program.Targets[1]);
 
         Assert.That(segment.GetDivisions(robot, 100, PI / 4), Is.EqualTo(expected));
+        _ = Assert.Throws<ArgumentOutOfRangeException>(() => segment.GetDivisions(robot, tinyStep, PI / 4));
     }
 
     [Test]

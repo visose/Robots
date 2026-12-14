@@ -40,13 +40,14 @@ class FrankyPostProcessorTests
         Assert.That(code, Does.Not.Contain("WaypointMotion(["));
     }
 
-    [Test]
-    public void XmlRejectsUnknownPostProcessor()
+    [TestCase("UnknownPostProcessor", "was not found in the Robots assembly.")]
+    [TestCase(nameof(SystemFranka), "must be a concrete IPostProcessor implementation.")]
+    public void XmlRejectsInvalidPostProcessor(string name, string reason)
     {
         var exception = Assert.Throws<ArgumentException>(() =>
-            TestRobots.PostProcessorRobot(Manufacturers.FrankaEmika, 7, "UnknownPostProcessor"));
+            TestRobots.PostProcessorRobot(Manufacturers.FrankaEmika, 7, name));
 
-        Assert.That(exception!.Message, Is.EqualTo("Post processor 'UnknownPostProcessor' was not found in the Robots assembly."));
+        Assert.That(exception!.Message, Is.EqualTo($"Post processor '{name}' {reason}"));
     }
 
     [Test]
@@ -54,22 +55,13 @@ class FrankyPostProcessorTests
     {
         var robot = TestRobots.PostProcessorRobot(Manufacturers.FrankaEmika, 7, nameof(RapidPostProcessor));
         var exception = Assert.Throws<ArgumentException>(() =>
-            new Program("P", robot, [TestRobots.Toolpath(new JointTarget(_start))]));
+            new Program("P", robot, [new JointTarget(_start)]));
 
         Assert.Multiple(() =>
         {
             Assert.That(exception!.Message, Does.Contain("The RAPID post processor requires an ABB robot system."));
             Assert.That(exception.ParamName, Is.EqualTo("system"));
         });
-    }
-
-    [Test]
-    public void XmlRejectsTypeThatIsNotPostProcessor()
-    {
-        var exception = Assert.Throws<ArgumentException>(() =>
-            TestRobots.PostProcessorRobot(Manufacturers.FrankaEmika, 7, nameof(SystemFranka)));
-
-        Assert.That(exception!.Message, Is.EqualTo("Post processor 'SystemFranka' must be a concrete IPostProcessor implementation."));
     }
 
     [Test]
@@ -88,7 +80,7 @@ class FrankyPostProcessorTests
     [Test]
     public void GeneratesFrankyJointMotion()
     {
-        Program program = new("P", Robot(), [TestRobots.Toolpath(new JointTarget(_start))]);
+        Program program = new("P", Robot(), [new JointTarget(_start)]);
         var code = TestRobots.FlattenCode(program);
 
         Assert.Multiple(() =>
@@ -232,7 +224,7 @@ class FrankyPostProcessorTests
             TargetPlane(system, joints),
             motion: Motions.Linear);
 
-        Program program = new("P", system, [TestRobots.Toolpath(target)], stepSize: 1000);
+        Program program = new("P", system, [target], stepSize: 1000);
         var code = TestRobots.FlattenCode(program);
 
         Assert.Multiple(() =>
@@ -304,21 +296,12 @@ class FrankyPostProcessorTests
         var robot = Robot();
         var program = ProcessProgram(robot, [_first, _second], speeds: [slow, fast]);
         var code = TestRobots.FlattenCode(program);
-        var rawVelocity = FirstRawVelocity(code);
-        double factor = Math.Min(slow.TranslationSpeed / 1700, slow.RotationSpeed / 2.5);
-        var first = TargetPlane(robot, _first);
-        var velocity = ScaleVelocity(rawVelocity, first, Tool.Default, factor);
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(program.Errors, Is.Empty);
-            Assert.That(code, Does.Contain(" * robot.translation_velocity_limit.get() /"));
-            Assert.That(code, Does.Contain(" * robot.rotation_velocity_limit.get() /"));
-            Assert.That(code, Does.Contain(" * robot.elbow_velocity_limit.get() /"));
-            Assert.That(velocity.Linear.Length, Is.LessThanOrEqualTo(factor * 1.7 + 1e-9));
-            Assert.That(velocity.Angular.Length, Is.LessThanOrEqualTo(factor * 2.5 + 1e-9));
-            Assert.That(Math.Abs(velocity.Elbow), Is.LessThanOrEqualTo(factor * 2.175 + 1e-9));
-        });
+        Assert.That(program.Errors, Is.Empty);
+        var velocity = FirstRawVelocity(code);
+        AssertVelocityScale(code,
+            ("translation", velocity.Linear.Length),
+            ("rotation", velocity.Angular.Length),
+            ("elbow", Math.Abs(velocity.Elbow)));
     }
 
     [Test]
@@ -331,37 +314,15 @@ class FrankyPostProcessorTests
         _ = rotated.Rotate(0.02, start.ZAxis, start.Origin);
         var mixed = rotated.WithOrigin(rotated.Origin + rotated.XAxis * 10);
 
-        string translationWithSlowRotation = CartesianSpeed(
-            LinearPlaneProgram(robot, translated, new(170, rotationSpeed: 0.001)));
-
-        string translationWithFastRotation = CartesianSpeed(
-            LinearPlaneProgram(robot, translated, new(170, rotationSpeed: 2.5)));
-
-        string rotationWithSlowTranslation = CartesianSpeed(
-            LinearPlaneProgram(robot, rotated, new(1, rotationSpeed: 0.25)));
-
-        string rotationWithFastTranslation = CartesianSpeed(
-            LinearPlaneProgram(robot, rotated, new(1700, rotationSpeed: 0.25)));
-
-        string mixedSpeed = CartesianSpeed(
-            LinearPlaneProgram(robot, mixed, new(170, rotationSpeed: 0.5)));
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(
-                translationWithSlowRotation,
-                Is.EqualTo("min(1, 0.17 / robot.translation_velocity_limit.get())"));
-
-            Assert.That(translationWithFastRotation, Is.EqualTo(translationWithSlowRotation));
-            Assert.That(
-                rotationWithSlowTranslation,
-                Is.EqualTo("min(1, 0.25 / robot.rotation_velocity_limit.get())"));
-
-            Assert.That(rotationWithFastTranslation, Is.EqualTo(rotationWithSlowTranslation));
-            Assert.That(
-                mixedSpeed,
-                Is.EqualTo("min(1, 0.17 / robot.translation_velocity_limit.get(), 0.5 / robot.rotation_velocity_limit.get())"));
-        });
+        const string translation = "min(1, 0.17 / robot.translation_velocity_limit.get())";
+        const string rotation = "min(1, 0.25 / robot.rotation_velocity_limit.get())";
+        AssertCartesianSpeed(LinearPlaneProgram(robot, translated, new(170, rotationSpeed: 0.001)), translation);
+        AssertCartesianSpeed(LinearPlaneProgram(robot, translated, new(170, rotationSpeed: 2.5)), translation);
+        AssertCartesianSpeed(LinearPlaneProgram(robot, rotated, new(1, rotationSpeed: 0.25)), rotation);
+        AssertCartesianSpeed(LinearPlaneProgram(robot, rotated, new(1700, rotationSpeed: 0.25)), rotation);
+        AssertCartesianSpeed(
+            LinearPlaneProgram(robot, mixed, new(170, rotationSpeed: 0.5)),
+            "min(1, 0.17 / robot.translation_velocity_limit.get(), 0.5 / robot.rotation_velocity_limit.get())");
     }
 
     [Test]
@@ -371,30 +332,18 @@ class FrankyPostProcessorTests
         Program jointProgram = new(
             "J",
             Robot(),
-            [TestRobots.Toolpath(new JointTarget(_start, speed: jointSpeed))]);
+            [new JointTarget(_start, speed: jointSpeed)]);
 
         var jointCode = TestRobots.FlattenCode(jointProgram);
 
         var robot = TestRobots.FrankaPanda(nameof(FrankyPostProcessor));
         var start = TargetPlane(robot, _start);
         var translated = start.WithOrigin(start.Origin + start.XAxis * 10);
-        var cartesianProgram = LinearPlaneProgram(
-            robot,
-            translated,
-            new Speed(0.0001, axisAccel: 4 * Math.PI * 1e-8));
+        var cartesianProgram = LinearPlaneProgram(robot, translated, jointSpeed);
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(jointProgram.Errors, Is.Empty);
-            Assert.That(
-                jointCode,
-                Does.Contain("relative_dynamics_factor=RelativeDynamicsFactor(1E-07, 1E-08, 1E-08)"));
-
-            Assert.That(cartesianProgram.Errors, Is.Empty);
-            Assert.That(
-                CartesianSpeed(cartesianProgram),
-                Is.EqualTo("min(1, 1E-07 / robot.translation_velocity_limit.get())"));
-        });
+        Assert.That(jointProgram.Errors, Is.Empty);
+        Assert.That(jointCode, Does.Contain("relative_dynamics_factor=RelativeDynamicsFactor(1E-07, 1E-08, 1E-08)"));
+        AssertCartesianSpeed(cartesianProgram, "min(1, 1E-07 / robot.translation_velocity_limit.get())");
     }
 
     [Test]
@@ -441,24 +390,19 @@ class FrankyPostProcessorTests
     public void ProcessVelocityAccountsForToolOffset()
     {
         var robot = Robot();
-        Tool tool = new(Plane.WorldXY.WithOrigin(1000, 0, 0), "OffsetTool");
+        Tool tool = new(Plane.WorldXY.WithOrigin(1200, 0, 0), "OffsetTool");
         var first = TargetPlane(robot, _first, tool);
         var second = first;
         _ = second.Rotate(0.02, first.ZAxis, first.Origin);
         var program = ProcessPlaneProgram(robot, [first, second], tool);
         var code = TestRobots.FlattenCode(program);
-        var rawVelocity = FirstRawVelocity(code);
-        double dynamics = 100.0 / 1700;
-        var velocity = ScaleVelocity(rawVelocity, first, tool, dynamics);
-        var eeLinear = EndEffectorLinear(first, tool, velocity);
+        Assert.That(program.Errors, Is.Empty);
+        var velocity = FirstRawVelocity(code);
+        Assert.That(velocity.Linear.Length, Is.Zero);
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(program.Errors, Is.Empty);
-            Assert.That(velocity.Angular.Length, Is.GreaterThan(1e-6));
-            Assert.That(eeLinear.Length, Is.GreaterThan(dynamics * 1.5));
-            Assert.That(eeLinear.Length, Is.LessThanOrEqualTo(dynamics * 1.7));
-        });
+        // Pure rotation around the TCP moves the flange on a 1.2 m radius.
+        double angular = velocity.Angular.Length;
+        AssertVelocityScale(code, ("translation", 1.2 * angular), ("rotation", angular));
     }
 
     [Test]
@@ -489,20 +433,14 @@ class FrankyPostProcessorTests
         });
     }
 
-    [Test]
-    public void RejectsZones()
+    [TestCase(1, 0)]
+    [TestCase(0, 0.1)]
+    public void RejectsZones(double distance, double rotation)
     {
-        var robot = Robot();
-        var distance = ProcessProgram(robot, [_first], zone: new Zone(1));
-        var rotation = ProcessProgram(robot, [_first], zone: new Zone(0, rotation: 0.1));
+        var program = ProcessProgram(Robot(), [_first], zone: new(distance, rotation));
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(distance.Code, Is.Null);
-            Assert.That(distance.Errors, Has.One.EqualTo("Target 1: Zones are not supported by the Franky postprocessor."));
-            Assert.That(rotation.Code, Is.Null);
-            Assert.That(rotation.Errors, Has.One.EqualTo("Target 1: Zones are not supported by the Franky postprocessor."));
-        });
+        Assert.That(program.Code, Is.Null);
+        Assert.That(program.Errors, Has.One.EqualTo("Target 1: Zones are not supported by the Franky postprocessor."));
     }
 
     [Test]
@@ -517,20 +455,10 @@ class FrankyPostProcessorTests
     [Test]
     public void RejectsUnsupportedToolsAndFrames()
     {
-        Program payload = new(
-            "P",
-            Robot(),
-            [TestRobots.Toolpath(new JointTarget(_start, tool: new(Plane.WorldXY, weight: 1)))]);
-
-        Program controllerTool = new(
-            "P",
-            Robot(),
-            [TestRobots.Toolpath(new JointTarget(_start, tool: new(Plane.WorldXY, useController: true)))]);
-
-        Program controllerFrame = new(
-            "P",
-            Robot(),
-            [TestRobots.Toolpath(new JointTarget(_start, frame: new(Plane.WorldXY, useController: true)))]);
+        var robot = Robot();
+        Program payload = new("P", robot, [new JointTarget(_start, tool: new(Plane.WorldXY, weight: 1))]);
+        Program controllerTool = new("P", robot, [new JointTarget(_start, tool: new(Plane.WorldXY, useController: true))]);
+        Program controllerFrame = new("P", robot, [new JointTarget(_start, frame: new(Plane.WorldXY, useController: true))]);
 
         Assert.Multiple(() =>
         {
@@ -550,23 +478,12 @@ class FrankyPostProcessorTests
         Assert.That(program.Errors, Has.One.EqualTo("Target 1: Process motion is not supported by Frankx."));
     }
 
-    [Test]
-    public void RejectsCommandInsideProcessSequence()
+    [TestCase(true)]
+    [TestCase(false)]
+    public void RejectsCommandInterruptingProcessSequence(bool runBefore)
     {
-        var robot = Robot();
-        Message command = new("Interrupt", runBefore: true);
-        var program = ProcessProgram(robot, [_first, _second, _third], command, 1);
-
-        Assert.That(program.Code, Is.Null);
-        Assert.That(program.Errors, Has.One.EqualTo("Target 2: Commands cannot interrupt a continuous Process motion."));
-    }
-
-    [Test]
-    public void RejectsCommandAfterProcessWaypoint()
-    {
-        var robot = Robot();
-        Message command = new("Interrupt");
-        var program = ProcessProgram(robot, [_first, _second, _third], command, 1);
+        Message command = new("Interrupt", runBefore);
+        var program = ProcessProgram(Robot(), [_first, _second, _third], command, 1);
 
         Assert.That(program.Code, Is.Null);
         Assert.That(program.Errors, Has.One.EqualTo("Target 2: Commands cannot interrupt a continuous Process motion."));
@@ -656,7 +573,7 @@ class FrankyPostProcessorTests
             motion: Motions.Linear,
             external: [_first[2]]);
 
-        Program program = new("P", robot, [TestRobots.Toolpath(target)]);
+        Program program = new("P", robot, [target]);
 
         Assert.That(program.Code, Is.Null);
         Assert.That(program.Errors, Has.One.EqualTo("Target 0: First target should be a joint target because this robot needs a known starting joint state."));
@@ -688,7 +605,7 @@ class FrankyPostProcessorTests
                 external: [joints[2]]));
         }
 
-        return new("P", robot, [TestRobots.Toolpath([.. targets])], stepSize: 1000);
+        return new("P", robot, [new SimpleToolpath(targets)], stepSize: 1000);
     }
 
     static Program ProcessPlaneProgram(RobotSystem robot, IReadOnlyList<Plane> planes, Tool? tool = null, Speed? speed = null)
@@ -705,7 +622,7 @@ class FrankyPostProcessorTests
                 external: [_first[2]]));
         }
 
-        return new("P", robot, [TestRobots.Toolpath([.. targets])], stepSize: 1000);
+        return new("P", robot, [new SimpleToolpath(targets)], stepSize: 1000);
     }
 
     static Program LinearPlaneProgram(RobotSystem robot, Plane plane, Speed speed)
@@ -735,48 +652,30 @@ class FrankyPostProcessorTests
             NumberExpression(match.Groups[3].Value));
     }
 
-    static string CartesianSpeed(Program program)
+    static void AssertCartesianSpeed(Program program, string expected)
     {
         Assert.That(program.Errors, Is.Empty);
-        var code = TestRobots.FlattenCode(program);
-        const string marker = "relative_dynamics_factor=RelativeDynamicsFactor(";
-        int motion = code.IndexOf("motion = CartesianMotion(", StringComparison.Ordinal);
-
-        Assert.That(motion, Is.GreaterThanOrEqualTo(0));
-        int start = code.IndexOf(marker, motion, StringComparison.Ordinal) + marker.Length;
-
-        Assert.That(start, Is.GreaterThanOrEqualTo(marker.Length));
-        int depth = 0;
-
-        for (int i = start; i < code.Length; i++)
-        {
-            if (code[i] == '(')
-            {
-                depth++;
-            }
-            else if (code[i] == ')')
-            {
-                depth--;
-            }
-            else if (code[i] == ',' && depth == 0)
-            {
-                return code[start..i];
-            }
-        }
-
-        Assert.Fail("Cartesian dynamics speed was not found.");
-        return "";
+        var motion = TestRobots.FlattenCode(program).Split('\n').Single(line => line.Contains("motion = CartesianMotion("));
+        Assert.That(motion, Does.Contain($"relative_dynamics_factor=RelativeDynamicsFactor({expected}, "));
     }
 
-    static Vector3d EndEffectorLinear(Plane tcp, Tool tool, ParsedVelocity velocity)
+    static void AssertVelocityScale(string code, params (string Channel, double Magnitude)[] limits)
     {
-        Plane defaultEe = new(Point3d.Origin, -Vector3d.XAxis, Vector3d.YAxis);
-        var eeFrame = tool.Tcp;
-        eeFrame.Orient(ref defaultEe);
-        var transform = tcp.ToTransform() * eeFrame.ToInverseTransform();
-        var eePlane = transform.ToPlane();
-        var offset = (eePlane.Origin - tcp.Origin) * 0.001;
-        return velocity.Linear + Vector3d.CrossProduct(velocity.Angular, offset);
+        const string term = ", 0.99 * min(_robots_dynamics_001.velocity, _robots_dynamics_002.velocity) * robot.";
+        var line = code.Split('\n').Single(line => line.Contains("_robots_velocity_scale_001 = ")).Trim();
+        Assert.That(line, Does.EndWith(")"));
+        var parts = line[..^1].Split(term);
+        Assert.That(parts[0], Is.EqualTo("_robots_velocity_scale_001 = min(1"));
+        Assert.That(parts, Has.Length.EqualTo(limits.Length + 1));
+
+        for (int i = 0; i < limits.Length; i++)
+        {
+            var (channel, magnitude) = limits[i];
+            string prefix = $"{channel}_velocity_limit.get() / ";
+            Assert.That(parts[i + 1], Does.StartWith(prefix));
+            double divisor = double.Parse(parts[i + 1][prefix.Length..], CultureInfo.InvariantCulture);
+            Assert.That(divisor, Is.Positive.And.EqualTo(magnitude).Within(1e-8), channel);
+        }
     }
 
     static Vector3d Vector(string values)
@@ -786,32 +685,16 @@ class FrankyPostProcessorTests
         return new(numbers[0], numbers[1], numbers[2]);
     }
 
-    static double Number(string value) =>
-        double.Parse(value, CultureInfo.InvariantCulture);
-
-    static double NumberExpression(string value) =>
-        Number(value.Split('*', 2, StringSplitOptions.TrimEntries)[0]);
-
-    static ParsedVelocity ScaleVelocity(
-        ParsedVelocity velocity,
-        Plane tcp,
-        Tool tool,
-        double dynamics)
+    static double NumberExpression(string value)
     {
-        const double margin = 0.99;
-        var eeLinear = EndEffectorLinear(tcp, tool, velocity);
-        double scale = 1;
+        value = value.Trim();
 
-        scale = Limit(scale, eeLinear.Length, margin * dynamics * 1.7);
-        scale = Limit(scale, velocity.Angular.Length, margin * dynamics * 2.5);
-        scale = Limit(scale, Math.Abs(velocity.Elbow), margin * dynamics * 2.175);
+        if (value == "0")
+            return 0;
 
-        return new(velocity.Linear * scale, velocity.Angular * scale, velocity.Elbow * scale);
-
-        static double Limit(double scale, double value, double limit)
-        {
-            return value > limit ? Math.Min(scale, limit / value) : scale;
-        }
+        const string scale = " * _robots_velocity_scale_001";
+        Assert.That(value, Does.EndWith(scale));
+        return double.Parse(value[..^scale.Length], CultureInfo.InvariantCulture);
     }
 
     static int Count(string value, string part) =>

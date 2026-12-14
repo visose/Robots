@@ -21,14 +21,15 @@ public static class FileIO
     public static RobotSystem LoadRobotSystem(string name, Plane basePlane, bool loadMeshes = true, IPostProcessor? postProcessor = null)
     {
         var (element, file) = RobotLibrary.Load(name, ElementType.RobotSystem);
-        var meshDoc = loadMeshes ? MeshIO.ReadDocument(file) : null;
+        using var meshDoc = loadMeshes ? MeshIO.ReadDocument(file) : null;
         return RobotSystemParser.Parse(element, basePlane, meshDoc, postProcessor);
     }
 
     public static Tool LoadTool(string name)
     {
         var (element, file) = RobotLibrary.Load(name, ElementType.Tool);
-        return TargetAttributeParser.ParseTool(element, MeshIO.ReadDocument(file));
+        using var meshDoc = MeshIO.ReadDocument(file);
+        return TargetAttributeParser.ParseTool(element, meshDoc);
     }
 
     public static Frame LoadFrame(string name)

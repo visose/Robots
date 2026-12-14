@@ -14,24 +14,18 @@ static class RobotSystemParser
     {
         string typeName = element.Name.LocalName;
 
-        if (typeName != "RobotCell"
-            && (!Enum.TryParse<ElementType>(typeName, out var type)
-            || type != ElementType.RobotSystem))
-        {
+        if (typeName is not ("RobotCell" or nameof(ElementType.RobotSystem)))
             throw new ArgumentException($"Element '{typeName}' should be 'RobotSystem'.");
-        }
 
+        _ = GeometryUtil.CheckPlane(basePlane, nameof(basePlane));
         string name = element.GetString("name");
-        string manufacturerName = element.GetString("manufacturer");
+        var manufacturer = ParseManufacturer(element);
         string? controller = element.GetStringOrDefault("controller");
-
-        if (!Enum.TryParse<Manufacturers>(manufacturerName, out var manufacturer))
-            throw new ArgumentException($"Manufacturer '{manufacturerName}' is invalid.");
-
         var definition = ManufacturerCatalog.Get(manufacturer);
         postProcessor ??= CreatePostProcessor(element.GetStringOrDefault("postProcessor"));
+        MeshIO? meshes = meshDoc is null ? null : new(meshDoc);
         var mechanicalGroups = element.Elements(XName.Get("Mechanisms"))
-            .Select(element => CreateMechanicalGroup(element, meshDoc))
+            .Select(element => CreateMechanicalGroup(element, meshes))
             .ToList();
 
         if (mechanicalGroups.Count == 0)
@@ -55,6 +49,19 @@ static class RobotSystemParser
         SystemAttributes attributes = new(name, controller, io, basePlane, postProcessor);
 
         return definition.CreateSystem(attributes, mechanicalGroups);
+    }
+
+    static Manufacturers ParseManufacturer(XElement element)
+    {
+        string name = element.GetString("manufacturer");
+
+        if (!Enum.TryParse<Manufacturers>(name, out var manufacturer) || !Enum.IsDefined(manufacturer)
+            || manufacturer == Manufacturers.All || name.Contains(','))
+        {
+            throw new ArgumentException($"Manufacturer '{name}' is invalid.");
+        }
+
+        return manufacturer;
     }
 
     static IPostProcessor? CreatePostProcessor(string? name)
@@ -91,22 +98,22 @@ static class RobotSystemParser
         return type;
     }
 
-    static MechanicalGroup CreateMechanicalGroup(XElement element, File3dm? meshDoc)
+    static MechanicalGroup CreateMechanicalGroup(XElement element, MeshIO? meshes)
     {
         int index = element.GetIntOrNull("group") ?? 0;
         var mechanisms = element.Elements()
-            .Select(element => CreateMechanism(element, meshDoc))
+            .Select(element => CreateMechanism(element, meshes))
             .ToList();
 
         return new(index, mechanisms);
     }
 
-    static Mechanism CreateMechanism(XElement element, File3dm? meshDoc)
+    static Mechanism CreateMechanism(XElement element, MeshIO? meshIO)
     {
         string mechanism = element.Name.LocalName;
         bool isRobotArm = mechanism == nameof(RobotArm);
         string model = element.GetString("model");
-        var manufacturer = Enum.Parse<Manufacturers>(element.GetString("manufacturer"));
+        var manufacturer = ParseManufacturer(element);
         string? solverName = element.GetStringOrDefault("solver");
 
         if (solverName is not null && !isRobotArm)
@@ -115,14 +122,29 @@ static class RobotSystemParser
         var solverType = ResolveConcreteType<RobotKinematics>(solverName, "Kinematics solver");
         bool movesRobot = element.GetBoolOrDefault("movesRobot");
         double payload = element.GetDoubleAttribute("payload");
-        var basePlane = element.GetElement("Base").ToPlane();
-        var jointElements = element.GetElement("Joints").Descendants().ToList();
 
-        if (jointElements.Count == 0)
+        if (!double.IsFinite(payload) || payload < 0)
+            throw new ArgumentException($"Mechanism '{model}' must have a finite, non-negative payload.");
+
+        var basePlane = element.GetElement("Base").ToPlane();
+        var jointElements = element.GetElement("Joints").Elements().ToArray();
+
+        if (jointElements.Length == 0)
             throw new ArgumentException($"Mechanism '{model}' must contain joints.");
 
-        var joints = new Joint[jointElements.Count];
-        var meshes = MeshIO.GetMechanismMeshes(meshDoc, mechanism, model, manufacturer, joints.Length);
+        if (mechanism == nameof(Track) && (jointElements.Length > 3 || jointElements.Any(j => j.Name.LocalName != "Prismatic")))
+            throw new ArgumentException($"Track '{model}' requires one to three prismatic joints.");
+
+        if (mechanism == nameof(Positioner) && (jointElements.Length > 2 || jointElements.Any(j => j.Name.LocalName != "Revolute")))
+            throw new ArgumentException($"Positioner '{model}' requires one or two revolute joints.");
+
+        if (isRobotArm && jointElements.Any(j => j.Name.LocalName != "Revolute"))
+            throw new ArgumentException($"Robot arm '{model}' requires revolute joints.");
+
+        var joints = new Joint[jointElements.Length];
+        var meshes = meshIO?.GetMechanismMeshes(mechanism, model, manufacturer, joints.Length)
+            ?? MeshIO.EmptyMechanism(joints.Length);
+
         MechanismBase mechanismBase = new(basePlane, meshes.Display[0], meshes.Collision[0]);
 
         for (int i = 0; i < joints.Length; i++)
@@ -132,7 +154,7 @@ static class RobotSystemParser
             double d = jointElement.GetDoubleAttribute("d");
             double alpha = jointElement.GetDoubleOrNull("α") ?? double.NaN;
             double theta = jointElement.GetDoubleOrNull("θ") ?? double.NaN;
-            int sign = jointElement.GetIntOrNull("sign") ?? 0;
+            int? sign = jointElement.GetIntOrNull("sign");
             Interval range = new(
                 jointElement.GetDoubleAttribute("minrange"),
                 jointElement.GetDoubleAttribute("maxrange"));
@@ -161,18 +183,31 @@ static class RobotSystemParser
                 throw new ArgumentException($"Joint {number + 1} in '{model}' must have {requirement}.");
             }
 
-            if (sign is < -1 or > 1)
+            if (sign is not (null or -1 or 1))
                 throw new ArgumentException($"Joint {number + 1} in '{model}' must have a sign of -1 or 1, or omit it to use the default.");
 
             if (isRobotArm && number != i)
                 throw new ArgumentException($"Robot joints in '{model}' must be numbered consecutively from one in document order.");
 
-            joints[i] = jointElement.Name.LocalName switch
+            Joint joint = jointElement.Name.LocalName switch
             {
-                "Revolute" => new RevoluteJoint { Index = i, Number = number, A = a, D = d, Alpha = alpha, Theta = theta, Sign = sign, Range = range, MaxSpeed = maxSpeed, Mesh = meshes.Display[i + 1], CollisionMesh = meshes.Collision[i + 1] },
-                "Prismatic" => new PrismaticJoint { Index = i, Number = number, A = a, D = d, Alpha = alpha, Theta = theta, Sign = sign, Range = range, MaxSpeed = maxSpeed, Mesh = meshes.Display[i + 1], CollisionMesh = meshes.Collision[i + 1] },
-                _ => throw new ArgumentException("Invalid joint type.")
+                "Revolute" => new RevoluteJoint(),
+                "Prismatic" => new PrismaticJoint(),
+                _ => throw new ArgumentException($"Invalid joint type '{jointElement.Name}' in '{model}'.")
             };
+
+            joint.Index = i;
+            joint.Number = number;
+            joint.A = a;
+            joint.D = d;
+            joint.Alpha = alpha;
+            joint.Theta = theta;
+            joint.Sign = sign ?? 0;
+            joint.Range = range;
+            joint.MaxSpeed = maxSpeed;
+            joint.Mesh = meshes.Display[i + 1];
+            joint.CollisionMesh = meshes.Collision[i + 1];
+            joints[i] = joint;
         }
 
         Mechanism result = mechanism switch

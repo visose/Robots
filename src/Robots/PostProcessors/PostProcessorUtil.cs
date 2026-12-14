@@ -2,32 +2,31 @@
 
 static class PostProcessorUtil
 {
-    static readonly string[] _newLineSeparators = ["\r\n", "\n", "\r"];
+    public static List<List<List<string>>> SplitCodeLines(List<List<List<string>>> code) =>
+        code.ConvertAll(group => group.ConvertAll(SplitFile));
 
-    public static List<List<List<string>>> SplitCodeLines(List<List<List<string>>> code)
+    static List<string> SplitFile(List<string> file)
     {
-        for (int i = 0; i < code.Count; i++)
+        List<string> lines = new(file.Count);
+
+        foreach (string text in file)
         {
-            var group = code[i];
+            int start = 0;
 
-            for (int j = 0; j < group.Count; j++)
+            while (text.AsSpan(start).IndexOfAny('\r', '\n') is int offset and >= 0)
             {
-                var file = group[j];
+                int end = start + offset;
+                lines.Add(text[start..end]);
+                start = end + 1;
 
-                for (int k = 0; k < file.Count; k++)
-                {
-                    if (!file[k].Contains('\n') && !file[k].Contains('\r'))
-                        continue;
-
-                    var lines = file[k].Split(_newLineSeparators, StringSplitOptions.None);
-                    file.RemoveAt(k);
-                    file.InsertRange(k, lines);
-                    k += lines.Length - 1;
-                }
+                if (text[end] == '\r' && start < text.Length && text[start] == '\n')
+                    start++;
             }
+
+            lines.Add(text[start..]);
         }
 
-        return code;
+        return lines;
     }
 
     public static InvalidOperationException InvalidMotion(Motions? motion) => new($"Motion '{motion}' is invalid.");

@@ -44,6 +44,41 @@ class OnlineLibraryTests
         });
     }
 
+    [Test]
+    public async Task RefreshOffersToRepairMissingMeshAndSkipsIncompleteOnlinePairs()
+    {
+        File.WriteAllBytes(Path.Combine(_folder, "Test.xml"), Xml);
+        using OnlineLibrary library = new();
+        using HttpClient http = new(new CatalogueHandler(true, """
+            [{"name":"Test.3dm","sha":"mesh"},{"name":"Other.3dm","sha":"orphan"},
+             {"name":"Test.xml","sha":"xml"},{"name":"Broken.xml","sha":"orphan"}]
+            """));
+
+        await library.UpdateLibrary(http, _folder, Path.Combine(_folder, "local"));
+
+        Assert.That(library.Libraries.Keys, Is.EquivalentTo((string[])["Test"]));
+        var item = library.Libraries["Test"];
+        Assert.Multiple(() =>
+        {
+            Assert.That(item.IsDownloaded, Is.False);
+            Assert.That(item.IsUpdateAvailable, Is.True);
+            Assert.That(item.OnlineSha, Is.EqualTo("xmlmesh"));
+        });
+    }
+
+    [TestCase("../Other")]
+    [TestCase(@"..\Other")]
+    [TestCase("  ")]
+    public void LibraryNamesMustBeFileNames(string name) =>
+        Assert.That(() => new LibraryItem(name), Throws.ArgumentException);
+
+    [Test]
+    public void CopiedSettingsValidateTheNewPath()
+    {
+        Settings settings = new(_folder);
+        Assert.That(() => settings with { LocalLibraryPath = " " }, Throws.ArgumentException);
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public async Task DownloadInstallsVerifiedPair(bool update)
@@ -127,12 +162,12 @@ class OnlineLibraryTests
 #pragma warning restore CA5350
     }
 
-    class CatalogueHandler(bool online) : HttpMessageHandler
+    class CatalogueHandler(bool online, string? json = null) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
             Task.FromResult(new HttpResponseMessage(online ? HttpStatusCode.OK : HttpStatusCode.ServiceUnavailable)
             {
-                Content = new StringContent($$"""[{"name":"Test.xml","sha":"{{BlobSha(Xml)}}"},{"name":"Test.3dm","sha":"{{BlobSha(Mesh)}}"}]""")
+                Content = new StringContent(json ?? $$"""[{"name":"Test.xml","sha":"{{BlobSha(Xml)}}"},{"name":"Test.3dm","sha":"{{BlobSha(Mesh)}}"}]""")
             });
     }
 

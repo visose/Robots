@@ -29,7 +29,11 @@ public class Tool : TargetProperty
             throw new ArgumentException("TCP plane is invalid.", nameof(tcp));
 
         Weight = CheckNonNegative(weight, nameof(weight));
-        Centroid = (centroid is null) ? tcp.Origin : (Point3d)centroid;
+        Centroid = centroid ?? tcp.Origin;
+
+        if (!Centroid.IsValid)
+            throw new ArgumentException("Tool centroid is invalid.", nameof(centroid));
+
         Mesh = mesh ?? GeometryUtil.EmptyMesh;
         CollisionMesh = collisionMesh ?? Mesh;
         UseController = number is not null || useController;

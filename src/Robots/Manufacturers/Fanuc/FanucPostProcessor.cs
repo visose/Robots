@@ -370,25 +370,21 @@ public static class FanucProgramFile
     public static void Save(IProgram program, string folder)
     {
         ProgramFile.ValidateFolder(folder);
-        var programCode = ProgramFile.RequireCode(program);
-        string programDir = ProgramFile.CreateDirectory(folder, program.Name);
         bool multiProgram = program.MultiFileIndices.Count > 1;
+        int files = multiProgram ? program.MultiFileIndices.Count + 1 : 2;
+        var code = ProgramFile.RequireCode(program, filesPerGroup: files)[0];
+        string programDir = ProgramFile.CreateDirectory(folder, program.Name);
+        string main = Path.Combine(programDir, $"{program.Name}.LS");
+        var mainCode = multiProgram ? code[0] : code[0].Concat(code[1]);
+        ProgramFile.WriteCode(main, mainCode);
 
-        for (int i = 0; i < programCode.Count; i++)
+        if (!multiProgram)
+            return;
+
+        for (int i = 1; i < code.Count; i++)
         {
-            string main = Path.Combine(programDir, $"{program.Name}.LS");
-            var mainCode = multiProgram ? programCode[i][0] : programCode[i][0].Concat(programCode[i][1]);
-            ProgramFile.WriteCode(main, mainCode);
-
-            if (!multiProgram)
-                continue;
-
-            for (int j = 1; j < programCode[i].Count; j++)
-            {
-                int index = j - 1;
-                string file = Path.Combine(programDir, $"{program.Name}_{index:000}.LS");
-                ProgramFile.WriteCode(file, programCode[i][j]);
-            }
+            string file = Path.Combine(programDir, $"{program.Name}_{i - 1:000}.LS");
+            ProgramFile.WriteCode(file, code[i]);
         }
     }
 }

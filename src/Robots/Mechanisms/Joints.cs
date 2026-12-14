@@ -6,6 +6,7 @@ public abstract class Joint
 {
     public int Index { get; set; }
     public int Number { get; set; }
+    internal int ExternalIndex { get; set; } = -1;
     internal double A { get; set; }
     internal double D { get; set; }
     internal double Alpha { get; set; }

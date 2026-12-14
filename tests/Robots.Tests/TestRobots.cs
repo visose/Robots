@@ -179,7 +179,7 @@ static class TestRobots
         $"</RobotArm>{CustomExternalXml(Manufacturers.UR)}",
         StringComparison.Ordinal);
 
-    const string FrankaPandaXml = """
+    public const string FrankaPandaXml = """
         <RobotSystem name="PandaTest" manufacturer="FrankaEmika">
           <Mechanisms>
             <RobotArm model="PandaTest" manufacturer="FrankaEmika" payload="3">

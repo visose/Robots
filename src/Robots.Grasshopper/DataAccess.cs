@@ -38,9 +38,44 @@ static class DataAccess
             return DA.GetDataTree(index, out GH_Structure<T> tree) ? tree : throw new RuntimeWarningException($"Input '{index}' could not be read.");
         }
 
-        internal List<List<string>> TextTree(int index)
+        internal List<List<List<string>>> ProgramCode(int index, IReadOnlyList<List<List<string>>> original)
         {
-            return [.. DA.Tree<GH_String>(index).Branches.Select(branch => branch.Select(goo => goo.Value).ToList())];
+            var tree = DA.Tree<GH_String>(index);
+
+            if (original.Count == 1)
+                return [[.. tree.Branches.Select(ReadFile)]];
+
+            const string error = "For multiple robots, keep the group and file paths from the generated Code output.";
+
+            if (tree.PathCount == 0 || tree.PathCount != original.Sum(group => group.Count) || tree.Paths[0].Length < 2)
+                throw new ArgumentException(error);
+
+            var prefix = tree.Paths[0].CullElement().CullElement();
+            List<List<List<string>>> code = new(original.Count);
+            int branch = 0;
+
+            for (int i = 0; i < original.Count; i++)
+            {
+                var group = prefix.AppendElement(i);
+                List<List<string>> files = new(original[i].Count);
+
+                for (int j = 0; j < original[i].Count; j++)
+                {
+                    if (!tree.Paths[branch].IsCoincident(group.AppendElement(j)))
+                        throw new ArgumentException(error);
+
+                    files.Add(ReadFile(tree.Branches[branch++]));
+                }
+
+                code.Add(files);
+            }
+
+            return code;
+
+            static List<string> ReadFile(List<GH_String> values)
+            {
+                return values.ConvertAll(item => item?.Value ?? throw new ArgumentException("A line of code is missing."));
+            }
         }
 
         internal void SetTextTree(int index, IReadOnlyList<IReadOnlyList<IReadOnlyList<string>>> values, GH_Path path)
@@ -68,6 +103,9 @@ static class DataAccess
     {
         internal void AppendText(IReadOnlyList<string> values, GH_Path path)
         {
+            if (values.Count == 0)
+                _ = tree.EnsurePath(path);
+
             for (int i = 0; i < values.Count; i++)
                 tree.Append(new(values[i]), path);
         }

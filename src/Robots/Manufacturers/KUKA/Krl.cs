@@ -493,7 +493,11 @@ public static class KrlProgramFile
         if (program.RobotSystem is not SystemKuka system)
             throw new ArgumentException("KRL programs require a KUKA robot system.", nameof(program));
 
-        var programCode = ProgramFile.RequireCode(program);
+        var programCode = ProgramFile.RequireCode(program, system.RobotCount);
+
+        if (programCode.Any(group => group.Count < 2))
+            throw new InvalidOperationException("Each KRL group requires an SRC file and a DAT file.");
+
         string programDir = ProgramFile.CreateDirectory(folder, program.Name);
 
         for (int i = 0; i < programCode.Count; i++)

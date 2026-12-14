@@ -1,4 +1,4 @@
-using System.Windows.Controls;
+﻿using System.Windows.Controls;
 using Autodesk.DesignScript.Runtime;
 using Dynamo.Controls;
 using Dynamo.Wpf.Extensions;
@@ -9,34 +9,35 @@ namespace Robots.Dynamo;
 [IsVisibleInDynamoLibrary(false)]
 public class RobotsViewExtension : IViewExtension
 {
-    internal static RobotsViewExtension Instance { get; private set; } = default!;
+    static RobotsViewExtension? _instance;
+    Panel? _content;
 
-    Panel _content = default!;
+    internal static ObservableElement3DCollection Items =>
+        _instance?._content is { } content ? GetViewport(content).Items
+        : throw new InvalidOperationException("The Robots view extension is not loaded.");
+
     public string UniqueId => "073FBA9B-49C6-41D1-95FD-8335D6E8F305";
     public string Name => nameof(RobotsViewExtension);
 
     public void Startup(ViewStartupParams viewStartupParams) { }
 
-    public void Shutdown() { }
+    public void Shutdown() => Dispose();
 
     public void Loaded(ViewLoadedParams viewLoadedParams)
     {
         var window = viewLoadedParams.DynamoWindow;
         _content = (Panel)window.Content;
-        Instance = this;
+        _instance = this;
     }
 
-    Viewport3DX GetViewport()
+    static Viewport3DX GetViewport(Panel content)
     {
         Queue<object> queue = new();
 
-        foreach (var item in _content.Children)
-            queue.Enqueue(item);
+        queue.Enqueue(content);
 
-        while (queue.Count > 0)
+        while (queue.TryDequeue(out var child))
         {
-            var child = queue.Dequeue();
-
             if (child is Watch3DView watch3Dview)
 #pragma warning disable CS0618
                 return watch3Dview.View;
@@ -52,16 +53,12 @@ public class RobotsViewExtension : IViewExtension
         throw new InvalidOperationException("Could not find Viewport3DX");
     }
 
-    internal void AttachModels(List<MeshGeometryModel3D> models)
-    {
-        var viewport = GetViewport();
-
-        foreach (var model in models)
-            viewport.Items.Add(model);
-    }
-
     public void Dispose()
     {
+        if (ReferenceEquals(_instance, this))
+            _instance = null;
+
+        _content = null;
         GC.SuppressFinalize(this);
     }
 }

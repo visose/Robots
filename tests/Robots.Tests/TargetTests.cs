@@ -5,9 +5,10 @@ namespace Robots.Tests;
 
 public class TargetTests
 {
-    [TestCase(true)]
-    [TestCase(false)]
-    public void AttributeHashesDistributeNonTranslationValues(bool speed)
+    [TestCase(nameof(Speed))]
+    [TestCase(nameof(Zone))]
+    [TestCase(nameof(Frame))]
+    public void AttributeHashesDistributeNonTranslationValues(string attribute)
     {
         const int count = 1000;
         HashSet<int> hashes = [];
@@ -15,8 +16,8 @@ public class TargetTests
 
         for (int i = 0; i < count; i++)
         {
-            TargetProperty first = speed ? new Speed(time: i) : new Zone(10, rotation: i);
-            TargetProperty equal = speed ? new Speed(time: i) : new Zone(10, rotation: i);
+            var first = Create(i);
+            var equal = Create(i);
             Assert.That(first.GetHashCode(), Is.EqualTo(equal.GetHashCode()));
             _ = hashes.Add(first.GetHashCode());
             _ = attributes.Add(first);
@@ -26,8 +27,19 @@ public class TargetTests
         Assert.Multiple(() =>
         {
             Assert.That(attributes, Has.Count.EqualTo(count));
-            Assert.That(hashes.Count, Is.GreaterThan(count * 0.95), "Attributes must not all share their translation-only hash.");
+            Assert.That(hashes.Count, Is.GreaterThan(count * 0.95));
         });
+
+        TargetProperty Create(int i)
+        {
+            return attribute switch
+            {
+                nameof(Speed) => new Speed(time: i),
+                nameof(Zone) => new Zone(10, rotation: i),
+                nameof(Frame) => new Frame(Plane.WorldXY, name: $"Frame{i}"),
+                _ => throw new ArgumentOutOfRangeException(nameof(attribute))
+            };
+        }
     }
 
     [Test]
@@ -47,6 +59,12 @@ public class TargetTests
         JointTarget target = new(joints);
 
         Assert.That(target.Joints, Is.SameAs(joints));
+    }
+
+    [Test]
+    public void ToolRejectsInvalidCentroid()
+    {
+        _ = Assert.Throws<ArgumentException>(() => new Tool(Plane.WorldXY, centroid: Point3d.Unset));
     }
 
     [Test]

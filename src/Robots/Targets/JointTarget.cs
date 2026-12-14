@@ -5,20 +5,12 @@ namespace Robots;
 
 public class JointTarget : Target
 {
-    public double[] Joints { get; init => field = ValidateJoints(value); }
+    public double[] Joints { get; init => field = CheckFinite(value, "joints", i => $"Joint value {i} must be finite."); }
 
     public JointTarget(double[] joints, Tool? tool = null, Speed? speed = null, Zone? zone = null, Command? command = null, Frame? frame = null, double[]? external = null, string[]? externalCustom = null)
         : base(tool, speed, zone, command, frame, external, externalCustom)
     {
         Joints = joints;
-    }
-
-    static double[] ValidateJoints(double[] joints)
-    {
-        for (int i = 0; i < joints.Length; i++)
-            _ = CheckFinite(joints[i], nameof(joints), $"Joint value {i} must be finite.");
-
-        return joints;
     }
 
     public JointTarget(double[] joints, Target target, double[]? external = null)

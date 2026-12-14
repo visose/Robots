@@ -25,7 +25,7 @@ public class PostProcessorTests
 
         JointTarget target = new(new double[jointCount], external: [0]);
 
-        Program program = new("P", robot, [TestRobots.Toolpath(target)]);
+        Program program = new("P", robot, [target]);
 
         Assert.That(program.Errors, Has.Some.Contains("External axes are not supported"));
     }
@@ -62,10 +62,11 @@ public class PostProcessorTests
     public void PostProcessorsGenerateRepresentativeJointMove(Manufacturers manufacturer, int jointCount, string expected)
     {
         var program = CreateProgram(manufacturer, jointCount);
-        var code = TestRobots.FlattenCode(program);
-
         Assert.That(program.Errors, Is.Empty);
-        Assert.That(code, Does.Contain(expected));
+        var files = program.Code ?? throw new InvalidOperationException("Program code was not generated.");
+        var lines = files.SelectMany(group => group).SelectMany(file => file);
+        Assert.That(lines, Has.None.Matches<string>(line => line.Contains('\r') || line.Contains('\n')));
+        Assert.That(TestRobots.FlattenCode(program), Does.Contain(expected));
     }
 
     [TestCaseSource(nameof(SamplePrograms))]
@@ -111,6 +112,55 @@ public class PostProcessorTests
     }
 
     [Test]
+    public void SplittingCustomCodePreservesBlankLinesAndFileBoundaries()
+    {
+        List<string> file = ["before", "a\r\nb\rc\n", "d\n\ne", "after"];
+        List<List<List<string>>> code = [[file, ["\n"]], [["unchanged"]]];
+        CustomProgram program = new("Custom", TestRobots.AbbIrb120(), [0], code);
+
+        code[1][0][0] = "edited";
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(file, Is.EqualTo((string[])["before", "a\r\nb\rc\n", "d\n\ne", "after"]));
+            Assert.That(program.Code![0][0], Is.EqualTo((string[])["before", "a", "b", "c", "", "d", "", "e", "after"]));
+            Assert.That(program.Code[0][1], Is.EqualTo((string[])["", ""]));
+            Assert.That(program.Code[1][0], Is.EqualTo((string[])["unchanged"]));
+        });
+    }
+
+    [Test]
+    public void InvalidCustomCodeFailsBeforeWritingAnyFiles()
+    {
+        using TempFolder folder = new();
+        CustomProgram incomplete = new("Partial", TestRobots.AbbIrb120(), [0], [[["missing submodule"]]]);
+        CustomProgram duplicate = new("Duplicate", TestRobots.SphericalRobot(Manufacturers.Staubli), [0], [[["first"]], [["second"]]]);
+        CustomProgram nested = new("sub/program", TestRobots.UR10(), [0], [[["line"]]]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(() => incomplete.Save(folder.Path), Throws.InvalidOperationException.With.Message.Contains("file"));
+            Assert.That(() => duplicate.Save(folder.Path), Throws.InvalidOperationException.With.Message.Contains("group"));
+            Assert.That(() => nested.Save(folder.Path), Throws.ArgumentException.With.Message.Contains("name"));
+            Assert.That(Directory.EnumerateFileSystemEntries(folder.Path), Is.Empty);
+        });
+    }
+
+    [Test]
+    public void ProgramWriterPreservesLineEndingsAndEmptyLines(
+        [Values("\n", "\r\n")] string lineEnding,
+        [Values] bool trailingNewline)
+    {
+        using TempFolder folder = new();
+        string path = Path.Combine(folder.Path, "program");
+        string[] lines = ["", "a", "", "b", ""];
+        ProgramFile.WriteCode(path, lines, lineEnding, trailingNewline: trailingNewline);
+        string text = string.Join(lineEnding, lines) + (trailingNewline ? lineEnding : "");
+
+        Assert.That(File.ReadAllBytes(path), Is.EqualTo(System.Text.Encoding.UTF8.GetBytes(text)));
+    }
+
+    [Test]
     public void AbbPgfUsesCrLfLineEndings()
     {
         string actual = RapidProgramFile.CreatePgf("TestProgram_T_ROB1.mod");
@@ -134,28 +184,19 @@ public class PostProcessorTests
             [TestRobots.Toolpath(new JointTarget(new double[6]), new JointTarget(new double[6]))],
             multiFileIndices: [0, 1]);
 
-        var output = Path.Combine(Path.GetTempPath(), $"RobotsTests-{Guid.NewGuid():N}");
+        using TempFolder output = new();
+        Assert.That(program.Errors, Is.Empty);
+        program.Save(output.Path);
+        var folder = Path.Combine(output.Path, "P");
+        var main = File.ReadAllText(Path.Combine(folder, "P_T_ROB1.modx"));
 
-        try
+        Assert.Multiple(() =>
         {
-            Assert.That(program.Errors, Is.Empty);
-            program.Save(output);
-            var folder = Path.Combine(output, "P");
-            var main = File.ReadAllText(Path.Combine(folder, "P_T_ROB1.modx"));
-
-            Assert.Multiple(() =>
-            {
-                Assert.That(main, Does.Contain("P_T_ROB1_000.modx"));
-                Assert.That(main, Does.Contain("P_T_ROB1_001.modx"));
-                Assert.That(File.Exists(Path.Combine(folder, "P_T_ROB1_000.modx")), Is.True);
-                Assert.That(File.Exists(Path.Combine(folder, "P_T_ROB1_001.modx")), Is.True);
-            });
-        }
-        finally
-        {
-            if (Directory.Exists(output))
-                Directory.Delete(output, recursive: true);
-        }
+            Assert.That(main, Does.Contain("P_T_ROB1_000.modx"));
+            Assert.That(main, Does.Contain("P_T_ROB1_001.modx"));
+            Assert.That(File.Exists(Path.Combine(folder, "P_T_ROB1_000.modx")), Is.True);
+            Assert.That(File.Exists(Path.Combine(folder, "P_T_ROB1_001.modx")), Is.True);
+        });
     }
 
     [Test]
@@ -167,10 +208,7 @@ public class PostProcessorTests
             6,
             postProcessorOverride: postProcessor);
 
-        Program program = new(
-            "P",
-            robot,
-            [TestRobots.Toolpath(new JointTarget(new double[6]))]);
+        Program program = new("P", robot, [new JointTarget(new double[6])]);
 
         program.Save("output");
 
@@ -190,7 +228,7 @@ public class PostProcessorTests
             postProcessorOverride: new SavingPostProcessor { SupportsToolNumbers = true });
 
         Tool tool = new(Plane.WorldXY, null!, number: 7);
-        Program program = new("P", robot, [TestRobots.Toolpath(new JointTarget(new double[6], tool: tool))]);
+        Program program = new("P", robot, [new JointTarget(new double[6], tool: tool)]);
 
         Assert.That(program.Errors, Is.Empty);
         Assert.That(program.Code, Is.Not.Null);
@@ -200,10 +238,8 @@ public class PostProcessorTests
     public void KrcNameWarningBelongsToKrlPostProcessor()
     {
         const string name = "ABCDEFGHIJKLMNOPQ";
-        Program krl = new(
-            name,
-            TestRobots.PostProcessorRobot(Manufacturers.KUKA, 6),
-            [TestRobots.Toolpath(new JointTarget(new double[6]))]);
+        JointTarget target = new(new double[6]);
+        Program krl = new(name, TestRobots.PostProcessorRobot(Manufacturers.KUKA, 6), [target]);
 
         Program alternate = new(
             name,
@@ -211,26 +247,13 @@ public class PostProcessorTests
                 Manufacturers.KUKA,
                 6,
                 postProcessorOverride: new SavingPostProcessor()),
-            [TestRobots.Toolpath(new JointTarget(new double[6]))]);
+            [target]);
 
         Assert.Multiple(() =>
         {
             Assert.That(krl.Warnings, Has.One.Contains("older KRC2 or KRC3 controller"));
             Assert.That(alternate.Warnings, Has.None.Contains("older KRC2 or KRC3 controller"));
         });
-    }
-
-    [TestCase(Manufacturers.KUKA, 6)]
-    [TestCase(Manufacturers.Staubli, 6)]
-    [TestCase(Manufacturers.FrankaEmika, 7)]
-    public void ProgramCodeContainsOnlySingleLines(Manufacturers manufacturer, int jointCount)
-    {
-        var program = CreateProgram(manufacturer, jointCount);
-        var code = program.Code ?? throw new InvalidOperationException("Program code was not generated.");
-        var lines = code.SelectMany(group => group).SelectMany(file => file);
-
-        Assert.That(program.Errors, Is.Empty);
-        Assert.That(lines, Has.None.Matches<string>(line => line.Contains('\r') || line.Contains('\n')));
     }
 
     [Test]
@@ -248,18 +271,17 @@ public class PostProcessorTests
         Assert.That(program.Errors, Has.One.Contains("Digital output 2: IO index is out of range."));
     }
 
-    [Test]
-    public void FrankaMultiFilePostProcessorFails()
+    [TestCase(Manufacturers.FrankaEmika, 7, "Franka Emika")]
+    [TestCase(Manufacturers.UR, 6, "UR")]
+    public void UnsupportedMultiFileProgramsReportAnError(Manufacturers manufacturer, int jointCount, string name)
     {
-        var robot = TestRobots.PostProcessorRobot(Manufacturers.FrankaEmika, 7);
-        var toolpath = TestRobots.Toolpath(
-            new JointTarget(new double[7]),
-            new JointTarget(new double[7]));
-
-        Program program = new("P", robot, [toolpath], multiFileIndices: [0, 1]);
+        var robot = TestRobots.PostProcessorRobot(manufacturer, jointCount);
+        JointTarget first = new(new double[jointCount]);
+        JointTarget second = new(new double[jointCount]);
+        Program program = new("P", robot, [TestRobots.Toolpath(first, second)], multiFileIndices: [0, 1]);
 
         Assert.That(program.Code, Is.Null);
-        Assert.That(program.Errors, Has.One.EqualTo("Multi-file programs are not supported on Franka Emika robots."));
+        Assert.That(program.Errors, Has.One.EqualTo($"Multi-file programs are not supported on {name} robots."));
     }
 
     [TestCase(Manufacturers.Igus, 6, "Igus")]
@@ -349,7 +371,7 @@ public class PostProcessorTests
         SetDO before = new(0, true, runBefore: true);
         PulseDO after = new(0);
         JointTarget target = new(new double[6], command: new Group([before, after]));
-        Program program = new("P", robot, [TestRobots.Toolpath(target)]);
+        Program program = new("P", robot, [target]);
         var code = program.Code ?? throw new InvalidOperationException("Program code was not generated.");
         var numbered = code[0][0]
             .Where(line => line.Contains(" Nr=\"", StringComparison.Ordinal))
@@ -372,7 +394,7 @@ public class PostProcessorTests
     {
         var robot = TestRobots.PostProcessorRobot(Manufacturers.Igus, 6);
         JointTarget target = new([Math.PI / 6, Math.PI / 3, Math.PI / 4, -Math.PI / 6, -Math.PI / 4, Math.PI / 2]);
-        Program program = new("P", robot, [TestRobots.Toolpath(target)]);
+        Program program = new("P", robot, [target]);
         Assert.That(program.Errors, Is.Empty);
 
         var move = XDocument.Parse(TestRobots.FlattenCode(program)).Descendants("Joint").Single();
@@ -492,7 +514,7 @@ public class PostProcessorTests
         var robot = TestRobots.PostProcessorRobot(manufacturer, 6);
         Frame frame = new(Plane.WorldXY, name: "ControllerFrame", useController: true);
         JointTarget target = new(new double[6], frame: frame);
-        Program program = new("P", robot, [TestRobots.Toolpath(target)]);
+        Program program = new("P", robot, [target]);
 
         Assert.That(program.Code, Is.Null);
         Assert.That(program.Errors, Has.One.Contains("Controller frames are not supported"));
@@ -504,7 +526,7 @@ public class PostProcessorTests
         var robot = TestRobots.PostProcessorRobot(Manufacturers.ABB, 6);
         JointTarget target = new(new double[6], zone: new(100), command: new SetDO(0, true));
 
-        Program program = new("P", robot, [TestRobots.Toolpath(target)]);
+        Program program = new("P", robot, [target]);
         var code = TestRobots.FlattenCode(program);
 
         Assert.Multiple(() =>
@@ -515,20 +537,6 @@ public class PostProcessorTests
             Assert.That(code, Does.Contain("SetDO DO1,1;"));
             Assert.That(code, Does.Not.Contain(@"SetDO \Sync"));
         });
-    }
-
-    [Test]
-    public void UnsupportedPostProcessorFeatureReportsPublicError()
-    {
-        var robot = TestRobots.PostProcessorRobot(Manufacturers.UR, 6);
-        var toolpath = TestRobots.Toolpath(
-            new JointTarget(new double[6]),
-            new JointTarget(new double[6]));
-
-        Program program = new("P", robot, [toolpath], multiFileIndices: [0, 1]);
-
-        Assert.That(program.Code, Is.Null);
-        Assert.That(program.Errors, Has.One.EqualTo("Multi-file programs are not supported on UR robots."));
     }
 
     [Test]
@@ -549,15 +557,15 @@ public class PostProcessorTests
     }
 
     [Test]
-    public void StaubliAllowsFifteenCharacterProgramGroupName()
+    public void StaubliLimitsProgramGroupNameToFifteenCharacters()
     {
         var robot = TestRobots.PostProcessorRobot(Manufacturers.Staubli, 6);
-        var toolpath = TestRobots.Toolpath(new JointTarget(new double[6]));
+        JointTarget target = new(new double[6]);
+        Program valid = new("Program1", robot, [target]);
+        Program tooLong = new("Program12", robot, [target]);
 
-        Program program = new("Program1", robot, [toolpath]);
-
-        Assert.That("Program1_T_ROB1".Length, Is.EqualTo(15));
-        Assert.That(program.Errors, Is.Empty);
+        Assert.That(valid.Errors, Is.Empty);
+        Assert.That(tooLong.Errors, Has.One.Contains("Program12_T_ROB1").And.Contains("shorter than 16"));
     }
 
     [Test]
@@ -677,7 +685,7 @@ public class PostProcessorTests
     public void AbbExternalAxisHelperCanLeaveControllerValueUnspecified()
     {
         JointTarget target = new([0, 0, 0, 0, 0, 0], external: [0], externalCustom: ExternalAxes.AbbUnspecifiedAxes(1));
-        Program program = new("P", TestRobots.AbbIrb120WithCustomExternal(), [TestRobots.Toolpath(target)]);
+        Program program = new("P", TestRobots.AbbIrb120WithCustomExternal(), [target]);
         var code = TestRobots.FlattenCode(program);
 
         Assert.That(program.Errors, Is.Empty);
@@ -689,14 +697,7 @@ public class PostProcessorTests
     {
         var robot = TestRobots.AbbThreeGroup();
         JointTarget target = new(new double[6]);
-        Program program = new(
-            "P",
-            robot,
-            [
-                TestRobots.Toolpath(target),
-                TestRobots.Toolpath(target),
-                TestRobots.Toolpath(target)
-            ]);
+        Program program = new("P", robot, [target, target, target]);
 
         var code = TestRobots.FlattenCode(program);
 
@@ -733,7 +734,7 @@ public class PostProcessorTests
         JointTarget target = new([0, 0, 0, 0, 0, 0], tool: tool);
         var robot = TestRobots.PostProcessorRobot(Manufacturers.Fanuc, 6);
 
-        Program program = new("P", robot, [TestRobots.Toolpath(target)]);
+        Program program = new("P", robot, [target]);
         var code = TestRobots.FlattenCode(program);
 
         Assert.That(program.Errors, Is.Empty);
@@ -749,7 +750,7 @@ public class PostProcessorTests
         JointTarget target = new([0, 0, 0, 0, 0, 0], frame: frame);
         var robot = TestRobots.PostProcessorRobot(Manufacturers.Fanuc, 6);
 
-        Program program = new("P", robot, [TestRobots.Toolpath(target)]);
+        Program program = new("P", robot, [target]);
         var code = TestRobots.FlattenCode(program);
 
         Assert.That(program.Errors, Is.Empty);
@@ -766,7 +767,7 @@ public class PostProcessorTests
         JointTarget target = new([0, 0, 0, 0, 0, 0], tool: tool, frame: frame);
         var robot = TestRobots.PostProcessorRobot(Manufacturers.Fanuc, 6);
 
-        Program program = new("P", robot, [TestRobots.Toolpath(target)]);
+        Program program = new("P", robot, [target]);
         var code = TestRobots.FlattenCode(program);
 
         Assert.That(program.Errors, Is.Empty);
@@ -834,7 +835,7 @@ public class PostProcessorTests
         var robot = TestRobots.KukaWithTwoCustomExternals();
         string[] custom = kind switch { 0 => [], 1 => [""], _ => ["axisValue", " "] };
         JointTarget target = new(new double[6], external: [123, 456], externalCustom: custom);
-        Program program = new("Externals", robot, [TestRobots.Toolpath(target)]);
+        Program program = new("Externals", robot, [target]);
         Assert.That(program.Errors, Is.Empty);
         var code = TestRobots.FlattenCode(program);
 
@@ -854,7 +855,7 @@ public class PostProcessorTests
         JointTarget target = new([0, 0, 0, 0, 0, 0], tool: tool);
         var robot = TestRobots.PostProcessorRobot(Manufacturers.Fanuc, 6);
 
-        Program program = new("P", robot, [TestRobots.Toolpath(target)]);
+        Program program = new("P", robot, [target]);
 
         Assert.That(program.Code, Is.Null);
         Assert.That(program.Errors, Has.One.EqualTo("Fanuc controller tools require a tool number."));
@@ -867,7 +868,7 @@ public class PostProcessorTests
         JointTarget target = new([0, 0, 0, 0, 0, 0], frame: frame);
         var robot = TestRobots.PostProcessorRobot(Manufacturers.Fanuc, 6);
 
-        Program program = new("P", robot, [TestRobots.Toolpath(target)]);
+        Program program = new("P", robot, [target]);
 
         Assert.That(program.Code, Is.Null);
         Assert.That(program.Errors, Has.One.EqualTo("Fanuc controller frames require a frame number."));
@@ -956,7 +957,14 @@ public class PostProcessorTests
     {
         var robot = TestRobots.PostProcessorRobot(manufacturer, jointCount);
         JointTarget target = new(new double[jointCount], command: command);
-        return new("P", robot, [TestRobots.Toolpath(target)]);
+        return new("P", robot, [target]);
+    }
+
+    sealed class TempFolder : IDisposable
+    {
+        public string Path { get; } = Directory.CreateTempSubdirectory("RobotsTests-").FullName;
+
+        public void Dispose() => Directory.Delete(Path, recursive: true);
     }
 
     class SavingPostProcessor : IPostProcessor

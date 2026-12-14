@@ -44,7 +44,8 @@ public class LoadRobotSystem() : Component(
     {
         base.RemovedFromDocument(document);
 
-        _ = (_form?.Visible = false);
+        _form?.Dispose();
+        _form = null;
 
         if (LibraryParam.IsConnected(this, out var libraryParam))
             _ = document.RemoveObject(libraryParam, false);
@@ -52,17 +53,11 @@ public class LoadRobotSystem() : Component(
 
     void ToggleForm()
     {
-        if (_form is null)
+        _form ??= new(() =>
         {
-            OnlineLibrary library = new();
-            library.LibraryChanged += () =>
-            {
-                if (LibraryParam.IsConnected(this, out var libraryParam))
-                    libraryParam.UpdateAndExpire();
-            };
-
-            _form = new(library);
-        }
+            if (LibraryParam.IsConnected(this, out var libraryParam))
+                libraryParam.UpdateAndExpire();
+        });
 
         _form.Visible = !_form.Visible;
     }

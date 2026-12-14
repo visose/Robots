@@ -11,9 +11,7 @@ public record Settings(string LocalLibraryPath)
     };
 
     /// <summary>
-    /// Win: C:\Users\userName\AppData\Roaming\McNeel\Rhinoceros\packages\7.0\Robots\libraries
-    /// Mac: /Users/userName/.config/McNeel/Rhinoceros/packages/7.0/Robots/libraries
-    /// Lib: {appData}\Robots\libraries
+    /// Folder containing settings.json and the downloaded libraries folder.
     /// </summary>
     public static string PluginPath
     {
@@ -35,7 +33,11 @@ public record Settings(string LocalLibraryPath)
 
     static string SettingsPath => Path.Combine(PluginPath, "settings.json");
 
-    public string LocalLibraryPath { get; init; } = CheckLocalLibraryPath(LocalLibraryPath);
+    public string LocalLibraryPath
+    {
+        get;
+        init => field = CheckLocalLibraryPath(value);
+    } = CheckLocalLibraryPath(LocalLibraryPath);
 
     static Settings GetDefault()
     {
@@ -56,6 +58,7 @@ public record Settings(string LocalLibraryPath)
     public static void Save(Settings settings)
     {
         var json = JsonSerializer.Serialize(settings, JsonOptions);
+        _ = Directory.CreateDirectory(PluginPath);
         File.WriteAllText(SettingsPath, json);
     }
 

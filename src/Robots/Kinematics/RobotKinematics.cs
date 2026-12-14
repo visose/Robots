@@ -22,6 +22,9 @@ readonly record struct InverseSolutions(
 
 abstract class RobotKinematics(RobotArm robot) : MechanismKinematics(robot)
 {
+    // A transform is 128 bytes. Bound stack use even for custom numerical chains.
+    protected const int MaxStackJoints = 8;
+
     public static RobotKinematics Create(Type solverType, RobotArm robot)
     {
         var constructor = solverType.GetConstructor(
@@ -67,7 +70,9 @@ abstract class RobotKinematics(RobotArm robot) : MechanismKinematics(robot)
 
         Plane targetPlane = cartesianTarget.Plane;
         Plane framePlane = cartesianTarget.Frame.Plane;
-        targetPlane.Orient(ref framePlane);
+
+        if (framePlane != Plane.WorldXY)
+            targetPlane.Orient(ref framePlane);
 
         var tcpTransform = tcp.PlaneToPlane(ref targetPlane);
         var transform = solution.Planes[0].ToInverseTransform() * tcpTransform;
@@ -126,7 +131,11 @@ abstract class RobotKinematics(RobotArm robot) : MechanismKinematics(robot)
     protected override void SetPlanes(KinematicSolution solution, Target target)
     {
         var (joints, planes, _, _) = solution;
-        var jointTransforms = ForwardKinematics(joints);
+        Span<Transform> jointTransforms = joints.Length <= MaxStackJoints
+            ? stackalloc Transform[joints.Length]
+            : new Transform[joints.Length];
+
+        ForwardKinematics(joints, jointTransforms);
 
         if (target is JointTarget)
         {
@@ -179,7 +188,7 @@ abstract class RobotKinematics(RobotArm robot) : MechanismKinematics(robot)
         return false;
     }
 
-    protected virtual Transform[] ForwardKinematics(double[] joints) => DH(joints);
+    protected virtual void ForwardKinematics(double[] joints, Span<Transform> transforms) => DH(joints, transforms);
 
     protected static bool HasRevoluteDh(
         Joint[] joints,

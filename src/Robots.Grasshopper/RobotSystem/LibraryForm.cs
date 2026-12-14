@@ -50,14 +50,13 @@ class LibraryForm : ComponentForm
 
     // instance
 
-    readonly OnlineLibrary _library;
+    readonly OnlineLibrary _library = new();
     readonly GridView _grid;
     readonly StackLayout _detailView;
 
-    public LibraryForm(OnlineLibrary library)
+    public LibraryForm(Action onChanged)
     {
-        _library = library;
-
+        _library.LibraryChanged += onChanged;
         Title = "Robot libraries";
         MinimumSize = new(600, 300);
         Content = new StackLayout
@@ -76,19 +75,26 @@ class LibraryForm : ComponentForm
         _grid.SelectedRowsChanged += (s, e) => _detailView.DataContext = _grid.SelectedItem;
     }
 
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+            _library.Dispose();
+
+        base.Dispose(disposing);
+    }
+
     async Task ChangeLocalPath()
     {
-        var settings = Settings.Load();
-        SelectFolderDialog dialog = new()
+        using SelectFolderDialog dialog = new()
         {
             Title = "Select folder for local robot libraries",
-            Directory = settings.LocalLibraryPath,
+            Directory = FileIO.LocalLibraryPath,
         };
 
         if (dialog.ShowDialog(this) != DialogResult.Ok)
             return;
 
-        Settings.Save(settings with { LocalLibraryPath = dialog.Directory });
+        _library.SetLocalPath(dialog.Directory);
         await Refresh();
     }
 
@@ -100,25 +106,30 @@ class LibraryForm : ComponentForm
         }
         catch (Exception e)
         {
-            string rateLimit = e.Message.Contains(": 403")
+            if (IsDisposed)
+                return;
+
+            string rateLimit = e is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Forbidden }
                 ? "\n\nIt is possible you reached your rate limit. Please wait one hour for the limit to reset."
                 : "";
 
             _ = MessageBox.Show(this, $"Error refreshing the library list.{rateLimit}\n\n{e.Message}", MessageBoxType.Error);
         }
 
-        var values = _library.Libraries.Values;
-        var ordered = values.OrderBy(i => i.Name).ToList();
+        if (IsDisposed)
+            return;
 
+        var selected = (_grid.SelectedItem as LibraryItem)?.Name;
+        var ordered = _library.Libraries.Values.OrderBy(i => i.Name).ToList();
         _grid.DataStore = ordered;
 
         if (ordered.Count == 0)
+        {
+            _detailView.DataContext = null;
             return;
+        }
 
-        int index = _grid.SelectedItem is not LibraryItem selected
-            ? 0 : ordered.FindIndex(i => selected.Name.Equals(i.Name, StringComparison.OrdinalIgnoreCase));
-
-        index = Math.Max(index, 0);
+        int index = Math.Max(0, ordered.FindIndex(i => i.Name.Equals(selected, StringComparison.OrdinalIgnoreCase)));
 
         _grid.ScrollToRow(index);
         _grid.SelectRow(index);
@@ -147,8 +158,12 @@ class LibraryForm : ComponentForm
         }
         catch (Exception e)
         {
-            _ = MessageBox.Show(this, $"{action} error on {item.Name}.\n\n{e.Message}", MessageBoxType.Error);
+            if (!IsDisposed)
+                _ = MessageBox.Show(this, $"{action} error on {item.Name}.\n\n{e.Message}", MessageBoxType.Error);
         }
+
+        if (IsDisposed)
+            return;
 
         _detailView.UpdateBindings(BindingUpdateMode.Destination);
         _grid.DataStore = _grid.DataStore;
@@ -238,7 +253,7 @@ class LibraryForm : ComponentForm
         return detailButton;
     }
 
-    static StackLayout NewAsyncButton(Func<Task> actionAsync, string? label = null, bool runOnce = false)
+    StackLayout NewAsyncButton(Func<Task> actionAsync, string? label = null, bool runOnce = false)
     {
         Button button = new()
         {
@@ -253,7 +268,7 @@ class LibraryForm : ComponentForm
         button.Click += async (s, e) => await Click();
 
         if (runOnce)
-            button.PerformClick();
+            LoadComplete += (s, e) => button.PerformClick();
 
         return new StackLayout
         {
@@ -269,7 +284,7 @@ class LibraryForm : ComponentForm
 
         async Task Click()
         {
-            button.Enabled = false;
+            Content.Enabled = false;
             spinner.Visible = true;
             spinner.Enabled = true;
 
@@ -279,13 +294,17 @@ class LibraryForm : ComponentForm
             }
             catch (Exception e)
             {
-                _ = MessageBox.Show($"Library action failed.\n\n{e.Message}", MessageBoxType.Error);
+                if (!IsDisposed)
+                    _ = MessageBox.Show(this, $"Library action failed.\n\n{e.Message}", MessageBoxType.Error);
             }
             finally
             {
-                button.Enabled = true;
-                spinner.Visible = false;
-                spinner.Enabled = false;
+                if (!IsDisposed)
+                {
+                    Content.Enabled = true;
+                    spinner.Visible = false;
+                    spinner.Enabled = false;
+                }
             }
         }
     }

@@ -117,7 +117,7 @@ public class RemoteAbb : IRemote
         string trimmed = ip.Trim();
 
         if (!System.Net.IPAddress.TryParse(trimmed, out _))
-            throw new InvalidOperationException($"ABB controller IP address is invalid: {trimmed}");
+            throw new InvalidOperationException("ABB controller IP address is invalid.");
 
         return trimmed;
     }

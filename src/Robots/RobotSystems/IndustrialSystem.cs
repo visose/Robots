@@ -13,15 +13,14 @@ public abstract class IndustrialSystem : RobotSystem
 
         foreach (var group in mechanicalGroups)
         {
-            var movesRobot = group.Externals.FirstOrDefault(m => m.MovesRobot);
             var robotDisplay = group.Robot.DisplayMesh;
 
-            if (movesRobot is not null)
+            if (group.MovingBase is { } movingBase)
             {
                 robotDisplay = robotDisplay.DuplicateMesh();
-                var movableBase = movesRobot.Joints.Last().Plane;
-                movableBase.Orient(ref movesRobot.BasePlane);
-                _ = robotDisplay.Transform(movableBase.ToTransform());
+                var plane = movingBase.Joints[^1].Plane;
+                plane.Orient(ref movingBase.BasePlane);
+                _ = robotDisplay.Transform(plane.ToTransform());
             }
 
             DisplayMesh.Append(robotDisplay);
@@ -35,13 +34,37 @@ public abstract class IndustrialSystem : RobotSystem
 
     static DefaultPose GetDefaultPose(List<MechanicalGroup> groups)
     {
-        return new(
-            [.. groups.Select(g => g.Externals.Append(g.Robot).Select(e => e.Joints.Select(j => j.Plane).Prepend(Plane.WorldXY)).SelectMany(p => p).ToArray())],
-            [.. groups.Select(g => g.Externals.Append(g.Robot).Select(e => e.Joints.Select(j => j.Mesh).Prepend(e.BaseMesh)).SelectMany(p => p).ToArray())]
-            )
+        var planes = new Plane[groups.Count][];
+        var meshes = new Mesh[groups.Count][];
+        var collision = new Mesh[groups.Count][];
+
+        for (int i = 0; i < groups.Count; i++)
         {
-            CollisionMeshes = [.. groups.Select(g => g.Externals.Append(g.Robot).Select(e => e.Joints.Select(j => j.CollisionMesh).Prepend(e.BaseCollisionMesh)).SelectMany(p => p).ToArray())]
-        };
+            var group = groups[i];
+            int count = group.PlaneCount - 1; // The tool is supplied by the target.
+            planes[i] = new Plane[count];
+            meshes[i] = new Mesh[count];
+            collision[i] = new Mesh[count];
+            int index = 0;
+
+            foreach (var mechanism in group.Externals.Append(group.Robot))
+            {
+                Add(Plane.WorldXY, mechanism.BaseMesh, mechanism.BaseCollisionMesh);
+
+                foreach (var joint in mechanism.Joints)
+                    Add(joint.Plane, joint.Mesh, joint.CollisionMesh);
+            }
+
+            void Add(Plane plane, Mesh displayMesh, Mesh collisionMesh)
+            {
+                planes[i][index] = plane;
+                meshes[i][index] = displayMesh;
+                collision[i][index] = collisionMesh;
+                index++;
+            }
+        }
+
+        return new(planes, meshes) { CollisionMeshes = collision };
     }
 
     internal override double Payload(int group)
@@ -60,22 +83,6 @@ public abstract class IndustrialSystem : RobotSystem
     }
 
     internal override int RobotCount => MechanicalGroups.Count;
-
-    internal int GetPlaneIndex(Frame frame)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(frame.CoupledMechanicalGroup);
-        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(frame.CoupledMechanicalGroup, MechanicalGroups.Count);
-
-        int index = 0;
-
-        for (int i = 0; i < frame.CoupledMechanicalGroup; i++)
-            index += MechanicalGroups[i].PlaneCount;
-
-        var group = MechanicalGroups[frame.CoupledMechanicalGroup];
-        return index + (frame.CoupledMechanism == -1
-            ? group.RobotFlangePlaneIndex
-            : group.ExternalFlangePlaneIndex(frame.CoupledMechanism));
-    }
 
     private protected override List<KinematicSolution> SolveKinematics(IReadOnlyList<Target> targets, IReadOnlyList<double[]?>? prevJoints) =>
         IndustrialSystemKinematics.Solve(this, targets, prevJoints);

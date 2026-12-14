@@ -4,9 +4,12 @@ using Rhino.Geometry;
 
 namespace Robots;
 
-static class MeshIO
+class MeshIO(File3dm document)
 {
     const string CollisionLayerSuffix = ".Collision";
+
+    readonly ILookup<string, Layer> _layers = document.AllLayers.ToLookup(layer => layer.Name, StringComparer.OrdinalIgnoreCase);
+    readonly ILookup<int, File3dmObject> _objects = document.Objects.ToLookup(item => item.Attributes.LayerIndex);
 
     public readonly record struct MechanismMeshes(Mesh[] Display, Mesh[] Collision);
 
@@ -22,107 +25,69 @@ static class MeshIO
             ?? throw new InvalidDataException($@"File ""{Path.GetFileName(path)}"" could not be read.");
     }
 
-    public static MechanismMeshes GetMechanismMeshes(File3dm? doc, string mechanism, string model, Manufacturers manufacturer, int jointCount)
+    public static MechanismMeshes EmptyMechanism(int jointCount)
     {
-        int meshCount = jointCount + 1;
+        var meshes = new Mesh[jointCount + 1];
+        Array.Fill(meshes, GeometryUtil.EmptyMesh);
+        return new(meshes, meshes);
+    }
 
-        if (doc is null)
+    public MechanismMeshes GetMechanismMeshes(string mechanism, string model, Manufacturers manufacturer, int jointCount)
+    {
+        string parentName = $"{mechanism}.{manufacturer}.{model}";
+        var display = _layers[parentName].FirstOrDefault();
+        var collision = _layers[parentName + CollisionLayerSuffix].FirstOrDefault();
+        var meshes = EmptyMechanism(jointCount);
+        var collisionMeshes = collision is null ? meshes.Display : new Mesh[jointCount + 1];
+
+        for (int i = 0; i <= jointCount; i++)
         {
-            var meshes = EmptyMeshes(meshCount);
-            return new(meshes, meshes);
+            var children = _layers[i.Text()];
+
+            if (display is not null)
+            {
+                var layer = children.FirstOrDefault(layer => layer.ParentLayerId == display.Id);
+
+                if (layer is not null && LayerMeshes(layer.Index).FirstOrDefault() is Mesh mesh)
+                {
+                    mesh.EnsurePrivateCopy();
+                    meshes.Display[i] = mesh;
+                }
+            }
+
+            if (collision is not null)
+            {
+                var layer = children.FirstOrDefault(layer => layer.ParentLayerId == collision.Id);
+                collisionMeshes[i] = CombinedMesh(layer) ?? meshes.Display[i];
+            }
         }
 
-        string parentName = $"{mechanism}.{manufacturer}.{model}";
-        var display = GetMechanismDisplayMeshes(doc, parentName, meshCount);
-        var collision = GetMechanismCollisionMeshes(doc, parentName, display);
-        return new(display, collision);
+        return new(meshes.Display, collisionMeshes);
     }
 
-    static Mesh[] GetMechanismDisplayMeshes(File3dm doc, string parentName, int meshCount)
+    public (Mesh Display, Mesh Collision) GetToolMeshes(string name)
     {
-        var parentLayer = FindLayer(doc, parentName);
-
-        if (parentLayer is null)
-            return EmptyMeshes(meshCount);
-
-        var meshes = new Mesh[meshCount];
-
-        for (int i = 0; i < meshCount; i++)
-            meshes[i] = GetChildLayerMesh(doc, parentLayer, i.Text(), append: false) ?? GeometryUtil.EmptyMesh;
-
-        return meshes;
-    }
-
-    static Mesh[] GetMechanismCollisionMeshes(File3dm doc, string displayParentName, Mesh[] displayMeshes)
-    {
-        var parentLayer = FindLayer(doc, $"{displayParentName}{CollisionLayerSuffix}");
-
-        if (parentLayer is null)
-            return displayMeshes;
-
-        var meshes = new Mesh[displayMeshes.Length];
-
-        for (int i = 0; i < meshes.Length; i++)
-            meshes[i] = GetChildLayerMesh(doc, parentLayer, i.Text(), append: true) ?? displayMeshes[i];
-
-        return meshes;
-    }
-
-    static Mesh[] EmptyMeshes(int count)
-    {
-        var meshes = new Mesh[count];
-        Array.Fill(meshes, GeometryUtil.EmptyMesh);
-        return meshes;
-    }
-
-    public static Mesh GetToolMesh(File3dm doc, string name)
-    {
-        var layer = FindLayer(doc, ToolLayerName(name))
+        string layerName = $"{ElementType.Tool}.{name}";
+        var layer = _layers[layerName].FirstOrDefault()
             ?? throw new ArgumentException($"\"{name}\" is not in the 3dm file.");
 
-        return GetLayerMesh(doc, layer.Index, append: true) ?? GeometryUtil.EmptyMesh;
+        var display = CombinedMesh(layer) ?? GeometryUtil.EmptyMesh;
+        var collision = CombinedMesh(_layers[layerName + CollisionLayerSuffix].FirstOrDefault()) ?? display;
+        return (display, collision);
     }
 
-    public static Mesh GetToolCollisionMesh(File3dm doc, string name, Mesh displayMesh)
+    IEnumerable<Mesh> LayerMeshes(int index) => _objects[index].Select(item => item.Geometry).OfType<Mesh>();
+
+    Mesh? CombinedMesh(Layer? layer)
     {
-        var layer = FindLayer(doc, $"{ToolLayerName(name)}{CollisionLayerSuffix}");
-        return layer is null
-            ? displayMesh
-            : GetLayerMesh(doc, layer.Index, append: true) ?? displayMesh;
-    }
+        if (layer is null)
+            return null;
 
-    static string ToolLayerName(string name) => $"{ElementType.Tool}.{name}";
+        Mesh? mesh = null;
 
-    static Layer? FindLayer(File3dm doc, string name) =>
-        doc.AllLayers.FirstOrDefault(layer => layer.Name.EqualsIgnoreCase(name));
+        foreach (var part in LayerMeshes(layer.Index))
+            (mesh ??= new()).Append(part);
 
-    static Mesh? GetChildLayerMesh(File3dm doc, Layer parentLayer, string layerName, bool append)
-    {
-        var layer = doc.AllLayers.FirstOrDefault(layer =>
-            layer.Name.EqualsIgnoreCase(layerName) && layer.ParentLayerId == parentLayer.Id);
-
-        return layer is null ? null : GetLayerMesh(doc, layer.Index, append);
-    }
-
-    static Mesh? GetLayerMesh(File3dm doc, int layerIndex, bool append)
-    {
-        var meshes = doc.Objects
-            .Where(item => item.Attributes.LayerIndex == layerIndex)
-            .Select(item => item.Geometry)
-            .OfType<Mesh>();
-
-        if (!append)
-            return meshes.FirstOrDefault();
-
-        Mesh mesh = new();
-        bool hasMesh = false;
-
-        foreach (var part in meshes)
-        {
-            mesh.Append(part);
-            hasMesh = true;
-        }
-
-        return hasMesh ? mesh : null;
+        return mesh;
     }
 }

@@ -1,6 +1,7 @@
 ﻿using System.Diagnostics;
 using NUnit.Framework;
 using Rhino.Geometry;
+using static Robots.Tests.KinematicsChecks;
 
 namespace Robots.Tests;
 
@@ -10,8 +11,6 @@ class KinematicsComparisonTests
     const int BenchmarkCount = 32;
     const int WarmupCount = 512;
     const int MaxSolveAllocation = 16 * 1024;
-    const double PositionTolerance = 1e-5;
-    const double OrientationTolerance = 1e-8;
 
     static readonly (string Name, Func<RobotSystem> Factory, int Seed)[] Cases =
     [
@@ -43,7 +42,7 @@ class KinematicsComparisonTests
     [TestCase(Motions.Process)]
     public void NonJointMotionsIgnoreConfigurations(Motions motion)
     {
-        var robot = GetRobot(TestRobots.AbbIrb120());
+        var robot = TestRobots.AbbIrb120().GetRobot(0);
         double[] joints = [0.3, 1.1, 0.4, -0.5, 0.7, 0.6];
         var forward = robot.Kinematics(new JointTarget(joints));
         var automatic = robot.Kinematics(
@@ -70,7 +69,7 @@ class KinematicsComparisonTests
     {
         foreach (var (name, factory, seed) in Cases)
         {
-            var robot = GetRobot(factory());
+            var robot = factory().GetRobot(0);
             var analytical = robot.Solver;
             NumericalKinematics numerical = new(robot);
             var samples = CreateSamples(robot, seed, RoundTripCount);
@@ -80,15 +79,13 @@ class KinematicsComparisonTests
                 var sample = samples[i];
                 var analyticalSolution = analytical.Solve(sample.Target, new(sample.Previous), basePlane: null);
                 var numericalSolution = numerical.Solve(sample.Target, new(sample.Previous), basePlane: null);
-                var analyticalError = GetPoseError(sample.Expected, analyticalSolution.Planes[^1]);
-                var numericalError = GetPoseError(sample.Expected, numericalSolution.Planes[^1]);
 
                 Assert.Multiple(() =>
                 {
                     Assert.That(analyticalSolution.Errors, Is.Empty, $"{name} analytical sample {i}");
-                    AssertPose(analyticalError, $"{name} analytical sample {i}");
+                    AssertPose(sample.Expected, analyticalSolution.Planes[^1].ToTransform(), $"{name} analytical sample {i}");
                     Assert.That(numericalSolution.Errors, Is.Empty, $"{name} numerical sample {i}");
-                    AssertPose(numericalError, $"{name} numerical sample {i}");
+                    AssertPose(sample.Expected, numericalSolution.Planes[^1].ToTransform(), $"{name} numerical sample {i}");
                 });
             }
         }
@@ -99,7 +96,7 @@ class KinematicsComparisonTests
     {
         foreach (var (name, factory, seed) in Cases)
         {
-            var robot = GetRobot(factory());
+            var robot = factory().GetRobot(0);
             var sample = CreateSamples(robot, seed, count: 1)[0];
             PreviousJoints previous = new(sample.Previous);
             _ = robot.Solver.Solve(sample.Target, previous, basePlane: null);
@@ -121,7 +118,7 @@ class KinematicsComparisonTests
     {
         foreach (var (name, factory, seed) in Cases)
         {
-            var robot = GetRobot(factory());
+            var robot = factory().GetRobot(0);
             var samples = CreateSamples(robot, seed, BenchmarkCount);
             Report(name, "analytical warm", Measure(robot.Solver, samples, usePrevious: true));
             Report(name, "analytical forced", Measure(robot.Solver, samples, usePrevious: true, useConfiguredTarget: true));
@@ -130,7 +127,7 @@ class KinematicsComparisonTests
             Report(name, "numerical cold", Measure(new NumericalKinematics(robot), samples, usePrevious: false));
         }
 
-        var spherical = GetRobot(TestRobots.AbbIrb120());
+        var spherical = TestRobots.AbbIrb120().GetRobot(0);
         var sphericalSamples = CreateSamples(spherical, seed: 120, BenchmarkCount);
         var sphericalMeasurement = Measure(spherical.Solver, sphericalSamples, usePrevious: true);
         Report("IRB 120", "spherical warm", sphericalMeasurement);
@@ -152,7 +149,7 @@ class KinematicsComparisonTests
             var expected = forward.Planes[^1];
             CartesianTarget target = new(expected, motion: Motions.Joint);
             CartesianTarget configuredTarget = new(expected, forward.Configuration, Motions.Joint);
-            samples[sampleIndex] = new(target, configuredTarget, previous, expected);
+            samples[sampleIndex] = new(target, configuredTarget, previous, expected.ToTransform());
         }
 
         return samples;
@@ -228,13 +225,13 @@ class KinematicsComparisonTests
             var solution = solver.Solve(target, previous, basePlane: null);
             durations[i] = Stopwatch.GetElapsedTime(timestamp).TotalMilliseconds;
             allocated += GC.GetAllocatedBytesForCurrentThread() - allocationStart;
-            var error = GetPoseError(sample.Expected, solution.Planes[^1]);
-            maxPositionError = Math.Max(maxPositionError, error.Position);
-            maxOrientationError = Math.Max(maxOrientationError, error.Orientation);
+            var (position, orientation) = GetPoseError(sample.Expected, solution.Planes[^1].ToTransform());
+            maxPositionError = Math.Max(maxPositionError, position);
+            maxOrientationError = Math.Max(maxOrientationError, orientation);
 
             if (solution.Errors.Count == 0
-                && error.Position < PositionTolerance
-                && error.Orientation < OrientationTolerance)
+                && position < PositionTolerance
+                && orientation < OrientationTolerance)
             {
                 successes++;
             }
@@ -272,38 +269,6 @@ class KinematicsComparisonTests
         return sorted[lower] + (sorted[upper] - sorted[lower]) * fraction;
     }
 
-    static PoseError GetPoseError(Plane expected, Plane actual)
-    {
-        var expectedTransform = expected.ToTransform();
-        var actualTransform = actual.ToTransform();
-        double dx = expectedTransform.M03 - actualTransform.M03;
-        double dy = expectedTransform.M13 - actualTransform.M13;
-        double dz = expectedTransform.M23 - actualTransform.M23;
-        double position = Math.Sqrt(dx * dx + dy * dy + dz * dz);
-        double orientation = 0;
-
-        for (int row = 0; row < 3; row++)
-        {
-            for (int column = 0; column < 3; column++)
-            {
-                orientation = Math.Max(
-                    orientation,
-                    Math.Abs(expectedTransform[row, column] - actualTransform[row, column]));
-            }
-        }
-
-        return new(position, orientation);
-    }
-
-    static void AssertPose(PoseError error, string message)
-    {
-        Assert.Multiple(() =>
-        {
-            Assert.That(error.Position, Is.LessThan(PositionTolerance), $"{message} position");
-            Assert.That(error.Orientation, Is.LessThan(OrientationTolerance), $"{message} orientation");
-        });
-    }
-
     static void Report(string robot, string solver, Measurement measurement)
     {
         TestContext.Out.WriteLine(
@@ -317,12 +282,9 @@ class KinematicsComparisonTests
             + $"{measurement.MaxOrientationError:0.###e+0}");
     }
 
-    static RobotArm GetRobot(RobotSystem system) =>
-        ((IndustrialSystem)system).MechanicalGroups[0].Robot;
-
     static bool SphericalSupportsAfter(Action<Joint[]> change)
     {
-        var robot = GetRobot(TestRobots.AbbIrb120());
+        var robot = TestRobots.AbbIrb120().GetRobot(0);
         change(robot.Joints);
         return SphericalWristKinematics.Supports(robot);
     }
@@ -331,9 +293,7 @@ class KinematicsComparisonTests
         CartesianTarget Target,
         CartesianTarget ConfiguredTarget,
         double[] Previous,
-        Plane Expected);
-
-    readonly record struct PoseError(double Position, double Orientation);
+        Transform Expected);
 
     readonly record struct Measurement(
         int Attempts,

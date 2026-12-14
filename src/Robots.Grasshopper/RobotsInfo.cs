@@ -2,8 +2,6 @@
 using System.Drawing;
 using System.Reflection;
 using Grasshopper;
-using Grasshopper.Kernel.Special;
-using Grasshopper.Kernel.Types;
 
 namespace Robots.Grasshopper;
 
@@ -39,25 +37,14 @@ public class RobotsInfo : GH_AssemblyInfo
         return company.Split([" - "], StringSplitOptions.None);
     }
 
-    void UpdateToLibraryParams(GH_DocumentServer sender, GH_Document doc)
+    static void UpdateToLibraryParams(GH_DocumentServer sender, GH_Document doc)
     {
-        var loadRobotSystems = doc.Objects.OfType<LoadRobotSystem>().ToList();
+        var loadRobotSystems = doc.Objects.OfType<LoadRobotSystem>().ToArray();
         int count = 0;
 
         foreach (var component in loadRobotSystems)
         {
-            var inputParam = component.Params.First();
-            var valueLists = inputParam.Sources
-                .OfType<GH_ValueList>()
-                .Where(v => v is not LibraryParam)
-                .ToList();
-
-            var selected = (valueLists.FirstOrDefault(v => v.SelectedItems.Count != 0)?.FirstSelectedItem.Value as GH_String)?.Value;
-
-            foreach (var valueList in valueLists)
-                _ = doc.RemoveObject(valueList, true);
-
-            if (LibraryParam.CreateIfEmpty(doc, component, ElementType.RobotSystem, selected))
+            if (LibraryParam.UpgradeLegacy(doc, component) || LibraryParam.CreateIfEmpty(doc, component, ElementType.RobotSystem))
                 count++;
         }
 

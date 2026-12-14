@@ -10,7 +10,10 @@ class OffsetWristKinematics(RobotArm robot) : ConfigurationKinematics(robot)
     const double SupportAngleTolerance = 1e-10;
     const double SupportDistanceRelativeTolerance = 1e-12;
 
-    readonly Transform _flangeRot = RotationZ(-HalfPI);
+    static readonly Transform FlangeRotation = RotationZ(-HalfPI);
+    static readonly Transform InverseFlangeRotation = FlangeRotation.TryGetInverse(out var inverse)
+        ? inverse
+        : throw new InvalidOperationException("The flange rotation is not invertible.");
 
     public override bool CanSolve(RobotArm robot) => Supports(robot);
 
@@ -60,8 +63,7 @@ class OffsetWristKinematics(RobotArm robot) : ConfigurationKinematics(robot)
         double[] joints = new double[6];
         bool isUnreachable = false;
 
-        _ = _flangeRot.TryGetInverse(out var flangeRotInverse);
-        t *= flangeRotInverse;
+        t *= InverseFlangeRotation;
 
         // shoulder
         {
@@ -153,10 +155,9 @@ class OffsetWristKinematics(RobotArm robot) : ConfigurationKinematics(robot)
         return joints;
     }
 
-    protected override Transform[] ForwardKinematics(double[] joints)
+    protected override void ForwardKinematics(double[] joints, Span<Transform> transforms)
     {
-        var t = DH(joints);
-        t[5] *= _flangeRot;
-        return t;
+        DH(joints, transforms);
+        transforms[5] *= FlangeRotation;
     }
 }

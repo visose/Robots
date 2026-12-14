@@ -7,9 +7,12 @@ static class IndustrialSystemKinematics
     public static List<KinematicSolution> Solve(IndustrialSystem system, IReadOnlyList<Target> targets, IReadOnlyList<double[]?>? prevJoints)
     {
         int groupCount = system.MechanicalGroups.Count;
+
+        if (groupCount == 1 && targets[0].Frame is { IsCoupled: false, CoupledMechanism: -1 })
+            return [system.MechanicalGroups[0].Kinematics(targets[0], prevJoints?[0], basePlane: system.BasePlane)];
+
         var solutions = new KinematicSolution[groupCount];
         var solving = new bool[groupCount];
-        var solved = new bool[groupCount];
 
         for (int i = 0; i < groupCount; i++)
             _ = Solve(i);
@@ -18,8 +21,8 @@ static class IndustrialSystemKinematics
 
         KinematicSolution Solve(int groupIndex)
         {
-            if (solved[groupIndex])
-                return solutions[groupIndex];
+            if (solutions[groupIndex] is { } solved)
+                return solved;
 
             if (solving[groupIndex])
                 throw new ArgumentException("Circular frame coupling is not supported.");
@@ -28,37 +31,20 @@ static class IndustrialSystemKinematics
 
             var group = system.MechanicalGroups[groupIndex];
             var target = targets[groupIndex];
-            Plane? coupledPlane = GetCoupledPlane(groupIndex, target);
+
+            if (target.Frame.ValidateCoupling(system, groupIndex, out int planeIndex) is string error)
+                throw new ArgumentException($"Target {groupIndex}: frame {error}", nameof(targets));
+
+            int coupledGroup = target.Frame.CoupledMechanicalGroup;
+            Plane? coupledPlane = coupledGroup == -1 || coupledGroup == groupIndex
+                ? null
+                : Solve(coupledGroup).Planes[planeIndex];
+
             var kinematics = group.Kinematics(target, prevJoints?[groupIndex], coupledPlane, system.BasePlane);
             solutions[groupIndex] = kinematics;
 
             solving[groupIndex] = false;
-            solved[groupIndex] = true;
             return kinematics;
-        }
-
-        Plane? GetCoupledPlane(int groupIndex, Target target)
-        {
-            int coupledGroup = target.Frame.CoupledMechanicalGroup;
-
-            if (coupledGroup == -1)
-                return null;
-
-            if (coupledGroup == groupIndex && target.Frame.CoupledMechanism == -1)
-                throw new ArgumentException("Cannot couple a robot with itself.");
-
-            if (coupledGroup < 0 || coupledGroup >= groupCount)
-                throw new ArgumentException("Coupled mechanical group is outside the robot system.");
-
-            if (coupledGroup == groupIndex)
-                return null;
-
-            var coupledSolution = Solve(coupledGroup);
-            var coupledMechanicalGroup = system.MechanicalGroups[coupledGroup];
-
-            return target.Frame.CoupledMechanism == -1
-                ? coupledSolution.Planes[coupledMechanicalGroup.RobotFlangePlaneIndex]
-                : coupledSolution.Planes[coupledMechanicalGroup.ExternalFlangePlaneIndex(target.Frame.CoupledMechanism)];
         }
     }
 }

@@ -8,7 +8,7 @@ public static class ExternalAxes
 
     public static double[] Values(params double[] values)
     {
-        return CheckFinite(values, nameof(values), "External axis values must be finite.");
+        return CheckFinite(values, nameof(values), _ => "External axis values must be finite.");
     }
 
     public static string[] Custom(params string?[] values)

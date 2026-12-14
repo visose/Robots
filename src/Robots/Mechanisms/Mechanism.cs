@@ -38,9 +38,9 @@ public abstract class Mechanism
     {
         var joints = Joints;
 
-        var alphas = DefaultAlpha ?? new double[joints.Length];
-        var thetas = DefaultTheta ?? new double[joints.Length];
-        var signs = DefaultSign ?? [.. Enumerable.Repeat(1, joints.Length)];
+        var alphas = DefaultAlpha;
+        var thetas = DefaultTheta;
+        var signs = DefaultSign;
 
         for (int i = 0; i < joints.Length; i++)
         {
@@ -50,13 +50,15 @@ public abstract class Mechanism
                 joint.MaxSpeed = joint.MaxSpeed.ToRadians();
 
             joint.Alpha = double.IsNaN(joint.Alpha)
-            ? alphas[i] : joint.Alpha.ToRadians();
+                ? JointDefault(alphas, i, 0.0, "α")
+                : joint.Alpha.ToRadians();
 
             joint.Theta = double.IsNaN(joint.Theta)
-                ? thetas[i] : joint.Theta.ToRadians();
+                ? JointDefault(thetas, i, 0.0, "θ")
+                : joint.Theta.ToRadians();
 
             if (joint.Sign == 0)
-                joint.Sign = signs[i];
+                joint.Sign = JointDefault(signs, i, 1, "sign");
 
             var range = joint.Range;
             range.T0 = DegreeToRadian(range.T0, i);
@@ -64,20 +66,23 @@ public abstract class Mechanism
             range.MakeIncreasing();
             joint.Range = range;
         }
+
+        T JointDefault<T>(T[]? defaults, int index, T standard, string attribute)
+        {
+            if (defaults is null)
+                return standard;
+
+            if (index >= defaults.Length)
+                throw new ArgumentException($"Joint {index + 1} in '{Model}' requires an explicit {attribute} value.");
+
+            return defaults[index];
+        }
     }
 
     Mesh CreateDisplayMesh()
     {
         Mesh mesh = new();
-
-        if (BaseMesh is null)
-            return mesh;
-
-        mesh.Append(BaseMesh);
-
-        foreach (var joint in Joints)
-            mesh.Append(joint.Mesh);
-
+        mesh.Append(Joints.Select(joint => joint.Mesh).Prepend(BaseMesh));
         _ = mesh.Transform(BasePlane.ToTransform());
         return mesh;
     }
@@ -108,8 +113,13 @@ public abstract class Mechanism
                 throw new ArgumentException($"{externalCount} external axis value(s) supplied, but at most one redundant joint value is accepted.", nameof(target));
         }
 
-        if (prevJoints is not null && prevJoints.Length != jointCount)
-            throw new ArgumentException($"Previous joints must contain {jointCount} value(s), but {prevJoints.Length} were supplied.", nameof(prevJoints));
+        if (prevJoints is not null)
+        {
+            if (prevJoints.Length != jointCount)
+                throw new ArgumentException($"Previous joints must contain {jointCount} value(s), but {prevJoints.Length} were supplied.", nameof(prevJoints));
+
+            _ = Util.CheckFinite(prevJoints, nameof(prevJoints), i => $"Previous joint value {i} must be finite.");
+        }
 
         return Solver.Solve(target, new(prevJoints), basePlane);
     }

@@ -5,15 +5,19 @@ using System.Text.Json;
 
 namespace Robots;
 
-record FileDto
+public class LibraryItem
 {
-    public required string Name { get; init; }
-    public required string Sha { get; init; }
-}
+    public LibraryItem(string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
 
-public class LibraryItem(string name)
-{
-    public string Name { get; } = name;
+        if (Path.GetFileName(name) != name || name.Contains('\\') || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            throw new ArgumentException("Library name must be a file name.", nameof(name));
+
+        Name = name;
+    }
+
+    public string Name { get; }
     public bool IsLocal { get; internal set; }
     internal string? OnlineSha { get; set; }
     internal string? DownloadedSha { get; set; }
@@ -25,6 +29,8 @@ public class LibraryItem(string name)
 
 public class OnlineLibrary : IDisposable
 {
+    record FileDto(string Name, string Sha);
+
     static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
     readonly HttpClient _http = new();
@@ -40,11 +46,20 @@ public class OnlineLibrary : IDisposable
 
     public Task UpdateLibrary() => UpdateLibrary(_http, RobotLibrary.OnlinePath, RobotLibrary.LocalPath);
 
+    internal void SetLocalPath(string path)
+    {
+        Settings.Save(Settings.Load() with { LocalLibraryPath = path });
+        LibraryChanged?.Invoke();
+    }
+
     internal async Task UpdateLibrary(HttpClient http, string onlinePath, string localPath)
     {
+        var installed = await Task.Run(() => ReadDiskLibraries(onlinePath, localPath));
         Libraries.Clear();
-        AddDiskLibraries(onlinePath, false);
-        AddDiskLibraries(localPath, true);
+
+        foreach (var item in installed.Values)
+            Libraries.Add(item.Name, item);
+
         await AddOnlineLibraries(http);
     }
 
@@ -58,11 +73,6 @@ public class OnlineLibrary : IDisposable
     {
         if (!library.IsUpdateAvailable)
             throw new ArgumentException("Library does not require update.", nameof(library));
-
-        ArgumentException.ThrowIfNullOrWhiteSpace(library.Name);
-
-        if (Path.GetFileName(library.Name) != library.Name)
-            throw new ArgumentException("Library name must be a file name.", nameof(library));
 
         var staging = Path.Combine(folder, $".download-{Guid.NewGuid():N}");
         _ = Directory.CreateDirectory(staging);
@@ -142,66 +152,63 @@ public class OnlineLibrary : IDisposable
     {
         Uri uri = new("https://api.github.com/repos/visose/robots/contents?ref=libraries");
         var json = await http.GetStringAsync(uri);
-        var files = JsonSerializer.Deserialize<List<FileDto>>(json, JsonOptions)
+        var files = JsonSerializer.Deserialize<FileDto[]>(json, JsonOptions)
             ?? throw new InvalidOperationException("Could not list libraries.");
+        Dictionary<string, string> hashes = new(StringComparer.OrdinalIgnoreCase);
 
         foreach (var file in files)
         {
-            var extension = GetValidExtension(file.Name);
+            if (file is null || string.IsNullOrWhiteSpace(file.Name) || string.IsNullOrWhiteSpace(file.Sha)
+                || Path.GetFileName(file.Name) != file.Name || !hashes.TryAdd(file.Name, file.Sha))
+            {
+                throw new InvalidDataException("Invalid or duplicate file in the online library list.");
+            }
+        }
 
-            if (extension is null)
+        foreach (var (file, sha) in hashes)
+        {
+            if (!Path.GetExtension(file).EqualsIgnoreCase(".xml")
+                || !hashes.TryGetValue(Path.ChangeExtension(file, ".3dm"), out var meshSha))
+            {
                 continue;
-
-            var name = Path.GetFileNameWithoutExtension(file.Name);
-
-            if (!Libraries.TryGetValue(name, out var value))
-            {
-                value = new(name);
-                Libraries.Add(name, value);
             }
 
-            var sha = value.OnlineSha;
-            value.OnlineSha = extension switch
-            {
-                ".xml" => file.Sha + sha,
-                ".3dm" => sha + file.Sha,
-                _ => throw new InvalidOperationException("Invalid library extension."),
-            };
+            GetItem(Libraries, file).OnlineSha = sha + meshSha;
         }
     }
 
-    static string? GetValidExtension(string fileName)
+    static Dictionary<string, LibraryItem> ReadDiskLibraries(string onlinePath, string localPath)
     {
-        var extension = Path.GetExtension(fileName);
-        return extension.EqualsIgnoreCase(".xml") ? ".xml" : extension.EqualsIgnoreCase(".3dm") ? ".3dm" : null;
-    }
+        Dictionary<string, LibraryItem> installed = new(StringComparer.OrdinalIgnoreCase);
 
-    void AddDiskLibraries(string folder, bool isLocal)
-    {
-        if (!Directory.Exists(folder))
-            return;
-
-        var files = Directory.EnumerateFiles(folder, "*.xml");
-
-        foreach (var file in files)
+        if (Directory.Exists(onlinePath))
         {
-            var name = Path.GetFileNameWithoutExtension(file);
+            var pairs = Directory.EnumerateFiles(onlinePath, "*.xml")
+                .AsParallel().AsOrdered()
+                .Where(file => File.Exists(Path.ChangeExtension(file, ".3dm")))
+                .Select(file => (File: file, Sha: GetLocalSha(file)));
 
-            if (!Libraries.TryGetValue(name, out var value))
-            {
-                value = new(name);
-                Libraries.Add(name, value);
-            }
-
-            if (isLocal)
-            {
-                value.IsLocal = true;
-            }
-            else
-            {
-                value.DownloadedSha = GetLocalSha(file);
-            }
+            foreach (var pair in pairs)
+                GetItem(installed, pair.File).DownloadedSha = pair.Sha;
         }
+
+        if (Directory.Exists(localPath))
+        {
+            foreach (var file in Directory.EnumerateFiles(localPath, "*.xml"))
+                GetItem(installed, file).IsLocal = true;
+        }
+
+        return installed;
+    }
+
+    static LibraryItem GetItem(Dictionary<string, LibraryItem> libraries, string file)
+    {
+        var name = Path.GetFileNameWithoutExtension(file);
+
+        if (!libraries.TryGetValue(name, out var item))
+            libraries.Add(name, item = new(name));
+
+        return item;
     }
 
     static string GetLocalSha(string xmlPath)

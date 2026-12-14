@@ -265,22 +265,13 @@ public static class IgusProgramFile
     public static void Save(IProgram program, string folder)
     {
         ProgramFile.ValidateFolder(folder);
-        var programCode = ProgramFile.RequireCode(program);
-        bool multiProgram = program.MultiFileIndices.Count > 1;
+        int count = program.MultiFileIndices.Count;
+        var code = ProgramFile.RequireCode(program, filesPerGroup: count > 1 ? count + 1 : 1)[0];
 
-        for (int i = 0; i < programCode.Count; i++)
+        for (int i = 0; i < code.Count; i++)
         {
-            if (!multiProgram)
-            {
-                ProgramFile.WriteCode(Path.Combine(folder, $"{program.Name}.xml"), programCode[i][0]);
-                continue;
-            }
-
-            for (int j = 0; j < programCode[i].Count; j++)
-            {
-                string name = j == 0 ? $"{program.Name}.xml" : $"{program.Name}_{j:000}.xml";
-                ProgramFile.WriteCode(Path.Combine(folder, name), programCode[i][j]);
-            }
+            string name = i == 0 ? $"{program.Name}.xml" : $"{program.Name}_{i:000}.xml";
+            ProgramFile.WriteCode(Path.Combine(folder, name), code[i]);
         }
     }
 }

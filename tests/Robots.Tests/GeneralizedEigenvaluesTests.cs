@@ -8,7 +8,6 @@ class GeneralizedEigenvaluesTests
     [Test]
     public void FindsRealComplexAndInfiniteEigenvalues()
     {
-        const int order = 5;
         double[] matrixA =
         [
             2, 0, 0, 0, 0,
@@ -27,25 +26,9 @@ class GeneralizedEigenvaluesTests
             0, 0, 0, 0, 1
         ];
 
-        var alphaReal = new double[order];
-        var alphaImaginary = new double[order];
-        var beta = new double[order];
-
-        bool success = GeneralizedEigenvalues.TryFind(
-            order,
+        AssertEigenvalues(
             matrixA,
             matrixB,
-            alphaReal,
-            alphaImaginary,
-            beta,
-            out int unconvergedIndex);
-
-        Assert.That(success, Is.True);
-        Assert.That(unconvergedIndex, Is.EqualTo(-1));
-        AssertEigenvalues(
-            alphaReal,
-            alphaImaginary,
-            beta,
             [new(2, 0), new(-1.5, 0), new(double.PositiveInfinity, 0), new(1, -2), new(1, 2)],
             1e-12);
     }
@@ -69,45 +52,8 @@ class GeneralizedEigenvaluesTests
                 : new(alpha / denominator, 0);
         }
 
-        Random random = new(7305);
-
-        for (int step = 0; step < order * 8; step++)
-        {
-            int first = random.Next(order);
-            int second = random.Next(order - 1);
-
-            if (second >= first)
-                second++;
-
-            double factor = random.NextDouble() * 0.2 - 0.1;
-            AddRow(matrixA, order, first, second, factor);
-            AddRow(matrixB, order, first, second, factor);
-            first = random.Next(order);
-            second = random.Next(order - 1);
-
-            if (second >= first)
-                second++;
-
-            factor = random.NextDouble() * 0.2 - 0.1;
-            AddColumn(matrixA, order, first, second, factor);
-            AddColumn(matrixB, order, first, second, factor);
-        }
-
-        var alphaReal = new double[order];
-        var alphaImaginary = new double[order];
-        var beta = new double[order];
-
-        bool success = GeneralizedEigenvalues.TryFind(
-            order,
-            matrixA,
-            matrixB,
-            alphaReal,
-            alphaImaginary,
-            beta,
-            out int unconvergedIndex);
-
-        Assert.That(success, Is.True, $"QZ did not converge at index {unconvergedIndex}.");
-        AssertEigenvalues(alphaReal, alphaImaginary, beta, expected, 2e-9);
+        Densify(matrixA, matrixB, order, seed: 7305);
+        AssertEigenvalues(matrixA, matrixB, expected, 2e-9);
     }
 
     [Test]
@@ -129,48 +75,10 @@ class GeneralizedEigenvaluesTests
         for (int i = 0; i < order; i++)
             matrixB[i * order + i] = 1;
 
-        Random random = new(1973);
-
-        for (int step = 0; step < order * 8; step++)
-        {
-            int first = random.Next(order);
-            int second = random.Next(order - 1);
-
-            if (second >= first)
-                second++;
-
-            double factor = random.NextDouble() * 0.2 - 0.1;
-            AddRow(matrixA, order, first, second, factor);
-            AddRow(matrixB, order, first, second, factor);
-            first = random.Next(order);
-            second = random.Next(order - 1);
-
-            if (second >= first)
-                second++;
-
-            factor = random.NextDouble() * 0.2 - 0.1;
-            AddColumn(matrixA, order, first, second, factor);
-            AddColumn(matrixB, order, first, second, factor);
-        }
-
-        var alphaReal = new double[order];
-        var alphaImaginary = new double[order];
-        var beta = new double[order];
-
-        bool success = GeneralizedEigenvalues.TryFind(
-            order,
+        Densify(matrixA, matrixB, order, seed: 1973);
+        AssertEigenvalues(
             matrixA,
             matrixB,
-            alphaReal,
-            alphaImaginary,
-            beta,
-            out int unconvergedIndex);
-
-        Assert.That(success, Is.True, $"QZ did not converge at index {unconvergedIndex}.");
-        AssertEigenvalues(
-            alphaReal,
-            alphaImaginary,
-            beta,
             [new(1, -2), new(1, 2), new(-3, -0.5), new(-3, 0.5), new(4, 0), new(-5, 0)],
             2e-10);
     }
@@ -210,14 +118,40 @@ class GeneralizedEigenvaluesTests
         });
     }
 
-    static void AssertEigenvalues(
-        double[] alphaReal,
-        double[] alphaImaginary,
-        double[] beta,
-        Complex[] expected,
-        double tolerance)
+    static void Densify(double[] matrixA, double[] matrixB, int order, int seed)
     {
-        List<Complex> actual = new(alphaReal.Length);
+        Random random = new(seed);
+
+        for (int step = 0; step < order * 8; step++)
+        {
+            var (first, second, factor) = NextMix();
+            AddRow(matrixA, order, first, second, factor);
+            AddRow(matrixB, order, first, second, factor);
+            (first, second, factor) = NextMix();
+            AddColumn(matrixA, order, first, second, factor);
+            AddColumn(matrixB, order, first, second, factor);
+        }
+
+        (int First, int Second, double Factor) NextMix()
+        {
+            int first = random.Next(order);
+            int second = random.Next(order - 1);
+            return (first, second >= first ? second + 1 : second, random.NextDouble() * 0.2 - 0.1);
+        }
+    }
+
+    static void AssertEigenvalues(double[] matrixA, double[] matrixB, Complex[] expected, double tolerance)
+    {
+        int order = expected.Length;
+        var alphaReal = new double[order];
+        var alphaImaginary = new double[order];
+        var beta = new double[order];
+        bool success = GeneralizedEigenvalues.TryFind(
+            order, matrixA, matrixB, alphaReal, alphaImaginary, beta, out int unconvergedIndex);
+
+        Assert.That(success, Is.True, $"QZ did not converge at index {unconvergedIndex}.");
+        Assert.That(unconvergedIndex, Is.EqualTo(-1));
+        List<Complex> actual = new(order);
 
         Assert.That(beta, Has.All.GreaterThanOrEqualTo(0));
 
@@ -249,7 +183,7 @@ class GeneralizedEigenvaluesTests
             Assert.That(match, Is.GreaterThanOrEqualTo(0), $"No match for {value}.");
             Assert.That(
                 best,
-                Is.LessThanOrEqualTo(tolerance * Max(1, Complex.Abs(value))),
+                Is.LessThanOrEqualTo(tolerance * Math.Max(1, Complex.Abs(value))),
                 $"No match for {value}. Actual: {string.Join(", ", actual)}");
 
             actual.RemoveAt(match);
@@ -269,6 +203,4 @@ class GeneralizedEigenvaluesTests
         for (int row = 0; row < order; row++)
             matrix[row * order + target] += factor * matrix[row * order + source];
     }
-
-    static double Max(double first, double second) => Math.Max(first, second);
 }

@@ -6,6 +6,48 @@ namespace Robots.Tests;
 
 public class MotionPlannerTests
 {
+    [TestCase(0.4, false)]
+    [TestCase(-0.4, true)]
+    public void JointEndpointPreservesInterpolatedZeroSign(double startAngle, bool negative)
+    {
+        JointTarget start = new([startAngle, 1, 0, 0, 0.5, 0]);
+        JointTarget end = new([-0.0, 1, 0, 0, 0.5, 0]);
+        Program program = new("Move", TestRobots.AbbIrb120(), [TestRobots.Toolpath(start, end)]);
+
+        Assert.That(program.Errors, Is.Empty);
+        Assert.That(double.IsNegative(program.Targets[1].Joints[0]), Is.EqualTo(negative));
+    }
+
+    [Test]
+    public void FineLinearSamplesStillReachTheFinalPose()
+    {
+        var robot = TestRobots.AbbIrb120();
+        CartesianTarget start = new(Plane.WorldYZ.WithOrigin(300, 200, 610), RobotConfigurations.Wrist);
+        CartesianTarget end = new(Plane.WorldYZ.WithOrigin(300, 199, 610), motion: Motions.Linear, speed: new(300));
+        Program program = new("Fine", robot, [TestRobots.Toolpath(start, end)], stepSize: 0.001);
+
+        Assert.That(program.Errors, Is.Empty);
+        Assert.That(program.MotionSegments, Is.Not.Empty);
+        Assert.That(program.Warnings, Has.None.Contains("Position and orientation do not change"));
+
+        foreach (double t in new[] { 1.0, 0.5, 0.0, 0.9995 })
+        {
+            program.Animate(t);
+            Assert.That(program.CurrentSimulationPose.GetLastPlane(0).OriginY, Is.EqualTo(200 - t).Within(1e-7));
+        }
+    }
+
+    [Test]
+    public void ImpossibleDurationCannotReachThePostprocessor()
+    {
+        var robot = TestRobots.AbbIrb120();
+        JointTarget start = new([0, 1, 0, 0, 0.5, 0]);
+        JointTarget end = new([0.1, 1, 0, 0, 0.5, 0], speed: new(double.Epsilon));
+
+        Assert.That(() => new Program("TooSlow", robot, [TestRobots.Toolpath(start, end)]),
+            Throws.ArgumentException.With.Message.Contains("duration"));
+    }
+
     [Test]
     public void LinearVerificationStartsFromThePreviousPose()
     {
@@ -383,6 +425,38 @@ public class MotionPlannerTests
             Assert.That(program.Duration, Is.EqualTo(5));
             Assert.That(program.CurrentSimulationPose.Kinematics[0].Joints, Is.EqualTo(target.Joints));
         });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void PlaybackIncludesAStationaryToolChangeAtTheEnd(bool move)
+    {
+        JointTarget start = new([0.3, 1.1, 0.4, -0.5, 0.2, 0.6]);
+        JointTarget end = new([0.4, 1.1, 0.4, -0.5, 0.2, 0.6], speed: new(time: 2));
+        JointTarget change = new(move ? end.Joints : start.Joints, tool: new(Plane.WorldXY, "Gripper"));
+        SimpleToolpath path = move ? new(start, end, change) : new(start, change);
+        ToolRecorder recorder = new();
+        Program program = new("Change", TestRobots.AbbIrb120(), [path]) { MeshPoser = recorder };
+
+        Assert.That(program.Errors, Is.Empty);
+        Assert.That(program.Duration, Is.EqualTo(move ? 2 : 0));
+        program.Animate(1);
+        Assert.That(program.CurrentSimulationPose.TargetIndex, Is.EqualTo(program.Targets.Count - 1));
+        Assert.That(recorder.Current, Is.SameAs(change.Tool));
+
+        if (move)
+        {
+            program.Animate(0.5);
+            Assert.That(program.CurrentSimulationPose.TargetIndex, Is.EqualTo(1));
+            Assert.That(recorder.Current, Is.SameAs(start.Tool));
+        }
+    }
+
+    class ToolRecorder : IMeshPoser
+    {
+        public Tool? Current { get; private set; }
+
+        public void Pose(IReadOnlyList<KinematicSolution> solutions, Tool[] tools) => Current = tools.Single();
     }
 
     class CountingKinematics(RobotArm robot) : SphericalWristKinematics(robot)

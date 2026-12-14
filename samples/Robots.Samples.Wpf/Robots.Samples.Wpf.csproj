@@ -7,6 +7,7 @@
 	</PropertyGroup>
 
 	<ItemGroup>
+		<Compile Include="..\HelixMeshPoser.cs" Link="HelixMeshPoser.cs" />
 		<PackageReference Include="HelixToolkit.SharpDX.Core.Wpf" Version="2.27.3" />
 		<PackageReference Include="SharpDX.Mathematics" Version="4.2.0" />
 		<ProjectReference Include="..\..\src\Robots\Robots.csproj" />

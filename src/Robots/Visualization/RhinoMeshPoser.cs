@@ -18,50 +18,58 @@ public class RhinoMeshPoser : IMeshPoser
 
     readonly DefaultPose _default;
     readonly Mesh[][] _defaultMeshes;
-    readonly bool _collisionMeshes;
+    readonly bool[]? _selected;
 
     public RhinoMeshPoser(RobotSystem robot)
-        : this(robot.DefaultPose, collisionMeshes: false) { }
+        : this(robot.DefaultPose, null) { }
 
-    internal static RhinoMeshPoser CreateCollision(RobotSystem robot) => new(robot.DefaultPose, collisionMeshes: true);
+    internal static RhinoMeshPoser CreateCollision(RobotSystem robot, bool[] selected) => new(robot.DefaultPose, selected);
 
-    RhinoMeshPoser(DefaultPose defaultPose, bool collisionMeshes)
+    RhinoMeshPoser(DefaultPose defaultPose, bool[]? selected)
     {
         _default = defaultPose;
-        _defaultMeshes = collisionMeshes ? defaultPose.CollisionMeshes : defaultPose.Meshes;
-        _collisionMeshes = collisionMeshes;
-        Meshes = new Mesh[_defaultMeshes.Sum(m => m.Length + 1)];
+        _selected = selected;
+        _defaultMeshes = selected is null ? defaultPose.Meshes : defaultPose.CollisionMeshes;
+        Meshes = new Mesh[selected?.Length ?? _defaultMeshes.Sum(m => m.Length + 1)];
     }
 
     public void Pose(IReadOnlyList<KinematicSolution> solutions, Tool[] tools)
     {
+        ArgumentOutOfRangeException.ThrowIfNotEqual(solutions.Count, _defaultMeshes.Length, nameof(solutions));
+        ArgumentOutOfRangeException.ThrowIfNotEqual(tools.Length, _defaultMeshes.Length, nameof(tools));
         int index = 0;
 
-        for (int i = 0; i < solutions.Count; i++)
+        for (int group = 0; group < solutions.Count; group++)
         {
-            var toolMesh = _collisionMeshes ? tools[i].CollisionMesh : tools[i].Mesh;
-            index = AddGroupPose(Meshes, index, solutions[i].Planes, toolMesh, _default.Planes[i], _defaultMeshes[i]);
+            var planes = solutions[group].Planes;
+            var defaultPlanes = _default.Planes[group];
+            var meshes = _defaultMeshes[group];
+            ArgumentOutOfRangeException.ThrowIfNotEqual(meshes.Length, defaultPlanes.Length);
+            ArgumentOutOfRangeException.ThrowIfNotEqual(planes.Length, defaultPlanes.Length + 1);
+
+            for (int i = 0; i < meshes.Length; i++, index++)
+            {
+                if (_selected is not null && !_selected[index])
+                    continue;
+
+                var transform = defaultPlanes[i].PlaneToPlane(ref planes[i]);
+                Meshes[index] = Transformed(meshes[i], transform);
+            }
+
+            if (_selected is null || _selected[index])
+            {
+                var tool = _selected is null ? tools[group].Mesh : tools[group].CollisionMesh;
+                Meshes[index] = Transformed(tool, planes[^2].ToTransform());
+            }
+
+            index++;
         }
     }
 
-    static int AddGroupPose(Mesh[] meshes, int index, Plane[] planes, Mesh tool, Plane[] defaultPlanes, Mesh[] defaultMeshes)
+    internal static Mesh Transformed(Mesh source, Transform transform)
     {
-        ArgumentOutOfRangeException.ThrowIfNotEqual(defaultMeshes.Length, defaultPlanes.Length);
-        ArgumentOutOfRangeException.ThrowIfNotEqual(planes.Length, defaultPlanes.Length + 1);
-
-        for (int i = 0; i < defaultMeshes.Length; i++)
-        {
-            var defaultPlane = defaultPlanes[i];
-            var plane = planes[i];
-            var t = defaultPlane.PlaneToPlane(ref plane);
-            var mesh = defaultMeshes[i].DuplicateMesh();
-            _ = mesh.Transform(t);
-            meshes[index++] = mesh;
-        }
-
-        var toolMesh = tool.DuplicateMesh();
-        _ = toolMesh.Transform(planes[^2].ToTransform());
-        meshes[index++] = toolMesh;
-        return index;
+        var mesh = source.DuplicateMesh();
+        _ = mesh.Transform(transform);
+        return mesh;
     }
 }
